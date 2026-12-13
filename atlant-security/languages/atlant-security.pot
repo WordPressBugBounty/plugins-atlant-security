@@ -1,0 +1,103 @@
+# Copyright (C) 2026 Atlant Security
+# This file is distributed under the same license as the Atlant Security package.
+msgid ""
+msgstr ""
+"Project-Id-Version: Atlant Security 1.1.2\n"
+"Report-Msgid-Bugs-To: https://wordpress.org/support/plugin/atlant-security/\n"
+"Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
+"Language-Team: LANGUAGE <LL@li.org>\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"POT-Creation-Date: 2026-03-01T00:00:00+00:00\n"
+"PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
+"X-Generator: Atlant Security 1.1.2\n"
+"X-Domain: atlant-security\n"
+
+#: includes/Plugin.php
+msgid "Every 5 Minutes"
+msgstr ""
+
+#: admin/Admin.php
+msgid "Block this IP address?"
+msgstr ""
+
+#: admin/Admin.php
+msgid "Unblock this IP address?"
+msgstr ""
+
+#: admin/Admin.php
+msgid "Blocking…"
+msgstr ""
+
+#: admin/Admin.php
+msgid "Unblocking…"
+msgstr ""
+
+#: admin/Admin.php
+msgid "Blocked"
+msgstr ""
+
+#: admin/Admin.php
+msgid "Unblocked"
+msgstr ""
+
+#: admin/Admin.php
+msgid "Error. Try again."
+msgstr ""
+
+#: admin/Admin.php
+msgid "Live — updating every 15s"
+msgstr ""
+
+#: includes/modules/LoginProtection.php
+msgid "Too many failed attempts. Try again in %s."
+msgstr ""
+
+#: includes/modules/LoginProtection.php
+msgid "Login failed. Please check your credentials and try again."
+msgstr ""
+
+#: includes/modules/OutboundMonitor.php
+msgid "Outbound request blocked by security policy: target resolves to a private IP address."
+msgstr ""
+
+#: includes/modules/OutboundMonitor.php
+msgid "Outbound request blocked by security policy."
+msgstr ""
+
+#: includes/modules/RestApiPolicy.php
+msgid "Method %s is not allowed for this endpoint."
+msgstr ""
+
+#: includes/modules/RestApiPolicy.php
+msgid "Authentication is required to access this endpoint."
+msgstr ""
+
+#: includes/modules/PasswordPolicy.php
+msgid "Password must be at least %d characters long."
+msgstr ""
+
+#: includes/modules/PasswordPolicy.php
+msgid "Password must contain at least one uppercase letter (A-Z)."
+msgstr ""
+
+#: includes/modules/PasswordPolicy.php
+msgid "Password must contain at least one lowercase letter (a-z)."
+msgstr ""
+
+#: includes/modules/PasswordPolicy.php
+msgid "Password must contain at least one number (0-9)."
+msgstr ""
+
+#: includes/modules/PasswordPolicy.php
+msgid "Password must contain at least one special character (!@#$%^&* etc.)."
+msgstr ""
+
+#: includes/modules/PasswordPolicy.php
+msgid "This password appears in a list of commonly breached passwords. Please choose a different one."
+msgstr ""
+
+#: includes/modules/RestApiPolicy.php
+msgid "Rate limit exceeded. Please slow down."
+msgstr ""

@@ -1,0 +1,19 @@
+.aswp-2fa-wrap{max-width:360px;margin:40px auto;text-align:center}
+.aswp-2fa-wrap h1{font-size:1.3rem;color:#1a252f;margin-bottom:8px}
+.aswp-2fa-wrap p{color:#666;font-size:.9rem;margin-bottom:24px}
+.aswp-code-input{width:100%;box-sizing:border-box;text-align:center;font-size:1.6rem;letter-spacing:.3em;padding:14px;border:2px solid #ccc;border-radius:8px;outline:none;font-family:monospace}
+.aswp-code-input:focus{border-color:#1a5276}
+.aswp-2fa-submit{width:100%;padding:12px;background:#1a5276;color:#fff;border:none;border-radius:8px;font-size:1rem;cursor:pointer;margin-top:12px}
+.aswp-2fa-submit:hover{background:#2471a3}
+.aswp-2fa-error{background:#fde8e6;color:#c0392b;padding:10px;border-radius:6px;font-size:.85rem;margin-bottom:16px}
+.aswp-2fa-resend{display:block;margin-top:12px;color:#2471a3;font-size:.82rem;cursor:pointer;background:none;border:none;text-decoration:underline}
+.aswp-2fa-resend:disabled{color:#999;cursor:not-allowed;text-decoration:none}
+.aswp-code-input--long{font-size:1.15rem;letter-spacing:.08em;padding:12px 8px}
+.aswp-2fa-send{margin-bottom:16px}
+.aswp-2fa-submit--secondary{background:#fff;color:#1a5276;border:2px solid #1a5276;margin-top:0}
+.aswp-2fa-submit--secondary:hover{background:#eef4f9}
+.aswp-2fa-ways{margin-top:20px;padding-top:14px;border-top:1px solid #e2e4e7;text-align:left}
+.aswp-2fa-ways p{margin-bottom:6px;font-size:.85rem}
+.aswp-2fa-ways ul{margin:0 0 0 18px;padding:0;list-style:disc}
+.aswp-2fa-ways li{margin:4px 0;font-size:.88rem}
+.aswp-2fa-ways a{color:#2471a3}

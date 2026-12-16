@@ -649,6 +649,10 @@ class Notifications {
         $ips = [];
         if ( filter_var( $host, FILTER_VALIDATE_IP ) ) {
             $ips[] = $host;
+        } elseif ( is_callable( [ OutboundMonitor::class, 'resolve_all_ips' ] ) ) {
+            // The Outbound Monitor's lookup: absolute name first, so a missing
+            // IPv6 record is not answered from the server's search domain.
+            $ips = OutboundMonitor::resolve_all_ips( $host );
         } else {
             if ( function_exists( 'dns_get_record' ) ) {
                 foreach ( (array) @dns_get_record( $host, DNS_A ) as $r ) {       // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged

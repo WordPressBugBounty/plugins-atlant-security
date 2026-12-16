@@ -772,30 +772,52 @@ class OutboundMonitor {
     }
 
     /**
-     * Resolve a hostname to all A (IPv4) and AAAA (IPv6) addresses.
+     * The name to give dns_get_record(): with a trailing dot when it has a dot
+     * of its own, so the resolver asks for that name only.
+     *
+     * On Linux dns_get_record() is res_nsearch(): when the name has no record
+     * of the type asked for (api.mollie.com has an IPv4 address and no IPv6
+     * one), it goes on to try the name with each search domain of
+     * /etc/resolv.conf appended. Shared hosts often list their own domain
+     * there, with a wildcard record, so "no IPv6 address" came back as the
+     * host's own web server. That address was pinned beside the real one,
+     * cURL tries IPv6 first, and every request to that service failed with
+     * "cURL error 60: no alternative certificate subject name matches target
+     * hostname" (Mollie payments, forum report December 2026; until 1.1.50).
+     * getaddrinfo(), which cURL uses on its own, asks for both types at once
+     * and never got that far. A one-label name ("intranet") is left to the
+     * search domains, as it is everywhere else; a name that already ends in a
+     * dot is returned as it is.
+     */
+    public static function absolute_dns_name( string $host ): string {
+        if ( '' === $host || str_ends_with( $host, '.' ) || ! str_contains( $host, '.' ) ) {
+            return $host;
+        }
+        return $host . '.';
+    }
+
+    /**
+     * Resolve a hostname to all A (IPv4) and AAAA (IPv6) addresses: the
+     * addresses checked for private ranges and the ones cURL is pinned to.
+     * Also used by Notifications::host_is_public().
      *
      * @param string $host Hostname to resolve.
      * @return string[] De-duplicated list of resolved IP addresses.
      */
-    private static function resolve_all_ips( string $host ): array {
+    public static function resolve_all_ips( string $host ): array {
         $ips = [];
 
         if ( function_exists( 'dns_get_record' ) ) {
-            $records = @dns_get_record( $host, DNS_A ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- DNS may fail
-            if ( is_array( $records ) ) {
-                foreach ( $records as $rec ) {
-                    if ( ! empty( $rec['ip'] ) ) {
-                        $ips[] = $rec['ip'];
-                    }
-                }
-            }
-            $records6 = @dns_get_record( $host, DNS_AAAA ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- DNS may fail
-            if ( is_array( $records6 ) ) {
-                foreach ( $records6 as $rec ) {
-                    if ( ! empty( $rec['ipv6'] ) ) {
-                        $ips[] = $rec['ipv6'];
-                    }
-                }
+            // Asked as an absolute name first (see absolute_dns_name()).
+            $query = self::absolute_dns_name( $host );
+            $ips   = self::dns_addresses( $query );
+            // A name that exists only with a search domain added ("db.internal"
+            // meaning db.internal.corp.example) has no address as written:
+            // then ask as cURL itself would, search domains included. Only when
+            // the name has no address at all, so a missing IPv6 record of a
+            // name that has an IPv4 one is never filled in from there.
+            if ( empty( $ips ) && $query !== $host ) {
+                $ips = self::dns_addresses( $host );
             }
         }
 
@@ -808,6 +830,28 @@ class OutboundMonitor {
         }
 
         return array_values( array_unique( array_filter( $ips ) ) );
+    }
+
+    /**
+     * The A and AAAA addresses dns_get_record() returns for a name.
+     *
+     * @return string[]
+     */
+    private static function dns_addresses( string $name ): array {
+        $ips = [];
+        $records = @dns_get_record( $name, DNS_A ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- DNS may fail
+        foreach ( is_array( $records ) ? $records : [] as $rec ) {
+            if ( ! empty( $rec['ip'] ) ) {
+                $ips[] = (string) $rec['ip'];
+            }
+        }
+        $records6 = @dns_get_record( $name, DNS_AAAA ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- DNS may fail
+        foreach ( is_array( $records6 ) ? $records6 : [] as $rec ) {
+            if ( ! empty( $rec['ipv6'] ) ) {
+                $ips[] = (string) $rec['ipv6'];
+            }
+        }
+        return $ips;
     }
 
     /**

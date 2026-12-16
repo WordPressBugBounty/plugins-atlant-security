@@ -5,7 +5,7 @@ Tags: security, firewall, two-factor authentication, brute force, login security
 Requires at least: 6.0
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 1.1.49
+Stable tag: 1.1.50
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -284,6 +284,10 @@ Off by default. When you choose Cloudflare Turnstile as the CAPTCHA provider, it
 
 == Changelog ==
 
+= 1.1.50 - Outbound Monitor: Payment and API Connections =
+Thanks to the user who reported this.
+* Fixed (important): on some hosts, connections to services that have no IPv6 address (Mollie's API, for example) failed with "cURL error 60: SSL: no alternative certificate subject name matches target hostname", so Mollie could not load payment methods at checkout. The Outbound Monitor looks up each address itself and makes the connection use what it found (protection against DNS rebinding). Its IPv6 lookup could be answered from the server's own search domain, which on some hosts points every name at the host's web server, and the connection went there. Names are now looked up exactly as written, without the server's search domains, unless a name has no address at all that way. This happened in Log Only mode and for allowlisted domains too, and nothing was logged as blocked because nothing was blocked.
+
 = 1.1.49 - Malware Scanner Removed =
 * Removed: the malware scanner: its page, scheduled scans, the database scan on the Post-Breach page and the "malware found" alert. Hosting providers' own scanners took the list of patterns it searched for as malware and disabled or deleted the plugin's file, which broke sites. For malware scanning, use your host's scanner or a dedicated malware scanning plugin.
 * Kept: files the scanner quarantined stay in wp-content/aswp-quarantine/ and can be restored from the Post-Breach page. A PHP file uploaded through the media library is still deleted, with an alert. The Vulnerability Audit still checks WordPress core files against WordPress.org, and the list of uploads folders that hold PHP on purpose is now on its page.
@@ -434,6 +438,9 @@ A top-to-bottom review of every module; migrations run on their own after updati
 * Initial release and its follow-ups: WAF, brute-force protection, malware scanner, post-breach recovery, IP blocking, visitor and audit logs, hardening, rate limiter, real-time dashboard, setup wizard, inner sidebar navigation, GeoIP, custom login URL, password policy, honeypot, security headers, two-factor authentication, notifications, AI crawlers, REST API policies, session security, outbound monitor and cron guard. Prefix migration to aswp_ with automatic database migration.
 
 == Upgrade Notice ==
+
+= 1.1.50 =
+Fixes connections to services such as Mollie failing with "cURL error 60" on some hosts while the Outbound Monitor was on.
 
 = 1.1.49 =
 The malware scanner is removed: hosting providers' scanners flagged it and broke sites. Quarantined files can still be restored from the Post-Breach page.

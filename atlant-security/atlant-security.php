@@ -3,7 +3,7 @@
  * Plugin Name: Atlant Security
  * Plugin URI:  https://atlantsecurity.com/learn/we-are-releasing-the-best-security-plugin-for-wordpress-in-existence/
  * Description: Enterprise-grade WordPress security by Atlant Security. WAF, brute-force protection, real-time visitor log, IP blocking, bot detection, 2FA, vulnerability audit and post-breach recovery.
- * Version:     1.1.49
+ * Version:     1.1.50
  * Author:      Atlant Security
  * Author URI:  https://atlantsecurity.com
  * License:     GPLv2 or later
@@ -35,7 +35,7 @@ if ( defined( 'ASWP_SAFE_MODE' ) && ASWP_SAFE_MODE ) {
 }
 
 // ─── Constants ────────────────────────────────────────────────────────────────
-define( 'ASWP_VERSION',   '1.1.49' );
+define( 'ASWP_VERSION',   '1.1.50' );
 define( 'ASWP_FILE',      __FILE__ );
 define( 'ASWP_DIR',       plugin_dir_path( __FILE__ ) );
 define( 'ASWP_URL',       plugin_dir_url( __FILE__ ) );

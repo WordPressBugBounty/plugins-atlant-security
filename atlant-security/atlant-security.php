@@ -3,7 +3,7 @@
  * Plugin Name: Atlant Security
  * Plugin URI:  https://atlantsecurity.com/learn/we-are-releasing-the-best-security-plugin-for-wordpress-in-existence/
  * Description: Enterprise-grade WordPress security by Atlant Security. WAF, brute-force protection, real-time visitor log, IP blocking, bot detection, 2FA, vulnerability audit and post-breach recovery.
- * Version:     1.1.50
+ * Version:     1.1.51
  * Author:      Atlant Security
  * Author URI:  https://atlantsecurity.com
  * License:     GPLv2 or later
@@ -35,7 +35,7 @@ if ( defined( 'ASWP_SAFE_MODE' ) && ASWP_SAFE_MODE ) {
 }
 
 // ─── Constants ────────────────────────────────────────────────────────────────
-define( 'ASWP_VERSION',   '1.1.50' );
+define( 'ASWP_VERSION',   '1.1.51' );
 define( 'ASWP_FILE',      __FILE__ );
 define( 'ASWP_DIR',       plugin_dir_path( __FILE__ ) );
 define( 'ASWP_URL',       plugin_dir_url( __FILE__ ) );
@@ -411,6 +411,19 @@ add_action( 'plugins_loaded', function () {
         }
     }
     update_option( 'aswp_autoload_v1', 1, true );
+}, 0 );
+
+// ─── Whitelisted ranges flag (1.1.51) ────────────────────────────────────────
+// Whitelist::is_allowed() reads ranges only while aswp_whitelist_has_ranges
+// is set. It is created here once, autoloaded, so that a site without ranges
+// does not ask the database for a missing option on every request.
+add_action( 'plugins_loaded', function () {
+    if ( false !== get_option( 'aswp_whitelist_has_ranges' ) || aswp_unreadable_core_files() ) {
+        return;
+    }
+    if ( class_exists( 'FortressWP\\Whitelist' ) ) {
+        FortressWP\Whitelist::refresh_ranges();
+    }
 }, 0 );
 
 // ─── Ensure compound indexes exist (runs once, stores flag) ──────────────────

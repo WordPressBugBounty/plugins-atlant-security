@@ -5,7 +5,7 @@ $my_ip    = \FortressWP\Whitelist::my_ip();
 $wl_items = \FortressWP\Whitelist::get_all();
 $is_my_ip_whitelisted = false;
 foreach ( $wl_items as $w ) {
-    if ( $w->value === $my_ip ) { $is_my_ip_whitelisted = true; break; }
+    if ( ! empty( $w->covers_me ) ) { $is_my_ip_whitelisted = true; break; }
 }
 ?>
 
@@ -65,7 +65,7 @@ foreach ( $wl_items as $w ) {
                     <table class="aswp-table" id="whitelist-table">
                         <thead>
                             <tr>
-                                <th>IP Address</th>
+                                <th>IP Address / Range</th>
                                 <th>Label / Note</th>
                                 <th>Added</th>
                                 <th>Added By</th>
@@ -82,7 +82,7 @@ foreach ( $wl_items as $w ) {
                             <?php else : ?>
                                 <?php foreach ( $wl_items as $w ) :
                                     $added_by = $w->created_by ? get_userdata( $w->created_by ) : null;
-                                    $is_me    = ( $w->value === $my_ip );
+                                    $is_me    = ! empty( $w->covers_me ); // the address, or a range that holds it
                                 ?>
                                     <tr class="wl-row" data-ip="<?php echo esc_attr( $w->value ); ?>" data-label="<?php echo esc_attr( strtolower( $w->label ) ); ?>">
                                         <td>
@@ -100,7 +100,7 @@ foreach ( $wl_items as $w ) {
                                         <td><?php echo $added_by ? esc_html( $added_by->display_name ) : '<em style="color:var(--c-text-3)">System</em>'; ?></td>
                                         <td>
                                             <?php if ( $is_me ) : ?>
-                                                <button class="aswp-btn aswp-btn--sm aswp-btn--ghost aswp-remove-wl-btn" data-id="<?php echo esc_attr( $w->id ); ?>" data-ip="<?php echo esc_attr( $w->value ); ?>" style="border-color:#c0392b;color:#c0392b">
+                                                <button class="aswp-btn aswp-btn--sm aswp-btn--ghost aswp-remove-wl-btn" data-id="<?php echo esc_attr( $w->id ); ?>" data-ip="<?php echo esc_attr( $w->value ); ?>" data-me="1" style="border-color:#c0392b;color:#c0392b">
                                                     ⚠ Remove (locks you out!)
                                                 </button>
                                             <?php else : ?>
@@ -156,8 +156,9 @@ foreach ( $wl_items as $w ) {
 
                     <!-- Manual add -->
                     <div class="aswp-form-row">
-                        <label class="aswp-label">IP Address <span style="color:#c0392b">*</span></label>
-                        <input type="text" id="wl-add-ip" class="aswp-input" placeholder="e.g. 203.0.113.42" autocomplete="off" />
+                        <label class="aswp-label">IP Address or Range <span style="color:#c0392b">*</span></label>
+                        <input type="text" id="wl-add-ip" class="aswp-input" placeholder="e.g. 203.0.113.42 or 203.0.113.0/24" autocomplete="off" />
+                        <p class="aswp-desc">A range (CIDR, IPv4 or IPv6, such as 203.0.113.0/24 or 2001:db8::/48) exempts every address in it. A cloud provider's, CDN's, VPN's or AI platform's range is shared by all its users: anyone who sends requests through that service skips the firewall and login protection too. The widest allowed is /8 for IPv4 and /32 for IPv6.</p>
                     </div>
                     <div class="aswp-form-row">
                         <label class="aswp-label">Label / Note</label>

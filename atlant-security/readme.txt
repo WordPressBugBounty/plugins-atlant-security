@@ -5,7 +5,7 @@ Tags: security, firewall, two-factor authentication, brute force, login security
 Requires at least: 6.0
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 1.1.50
+Stable tag: 1.1.51
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -284,6 +284,10 @@ Off by default. When you choose Cloudflare Turnstile as the CAPTCHA provider, it
 
 == Changelog ==
 
+= 1.1.51 - IP Ranges on the IP Whitelist =
+* New: the IP Whitelist takes ranges in CIDR notation, IPv4 and IPv6 (for example 203.0.113.0/24 or 2001:db8::/48), as well as single addresses. Every address in a listed range skips the firewall, rate limits, login lockouts, bot detection, the block list and the REST API rules, as a single whitelisted address does. Ranges wider than /8 (IPv4) or /32 (IPv6) are refused, as are ranges that hold the server itself, Cloudflare's servers or a proxy in front of the site, which would exempt every visitor. A range typed with host bits is stored as its network address. Adding and removing entries on the IP Whitelist page now goes in the audit log. Requested on the support forum.
+* Fixed: the firewall's "Security Scanner Detected" rule matched python-httpx, a common Python HTTP library, and banned the address after a single request. It is now treated as python-requests is: an automated-tool User-Agent, refused in Block mode but never banned for it.
+
 = 1.1.50 - Outbound Monitor: Payment and API Connections =
 Thanks to the user who reported this.
 * Fixed (important): on some hosts, connections to services that have no IPv6 address (Mollie's API, for example) failed with "cURL error 60: SSL: no alternative certificate subject name matches target hostname", so Mollie could not load payment methods at checkout. The Outbound Monitor looks up each address itself and makes the connection use what it found (protection against DNS rebinding). Its IPv6 lookup could be answered from the server's own search domain, which on some hosts points every name at the host's web server, and the connection went there. Names are now looked up exactly as written, without the server's search domains, unless a name has no address at all that way. This happened in Log Only mode and for allowlisted domains too, and nothing was logged as blocked because nothing was blocked.
@@ -384,21 +388,14 @@ The first of several releases fixing what a full code audit of 1.1.41 found. Upd
 * New: Unlock buttons for login lockouts, confirmation before whitelisting, one recovery box on every page that can lock you out, a protection status strip on the dashboard, a Rate Limits panel, configurable CSP and Permissions-Policy, and warnings before settings that can break a site.
 
 = 1.1.35 - Two-Factor Login Could Be Completed With the Password Alone =
-1.1.34 was held back by the WordPress.org automated security review and never reached any site, so this release also carries the QR code fix listed under 1.1.34 below.
-* Fixed (security, reported by the WordPress.org automated security review): a two-factor login could be completed with the password alone. WordPress creates the login session and its cookies before the plugin is told about the login; the plugin then cleared the cookies from the browser but left the session itself valid on the server. Anyone holding the password could keep the cookies from that first response and use them without ever entering a code. The session a password-only login creates is now revoked on the server before the code is asked for, so those cookies no longer work anywhere.
-* Fixed (security): users who set up two-factor authentication voluntarily, when their role did not require it, were never asked for a code at all. Anyone with a second factor is now challenged on every login; the "require 2FA" setting only decides who must enrol.
-* Fixed (security): XML-RPC accepted a bare password for accounts with two-factor authentication, because that route never asks for a code. Those accounts must now use an application password (Users > Profile) for XML-RPC and other API logins, which Jetpack and the mobile apps support. Accounts without 2FA are unaffected.
-* Fixed (security): the correct password alone was enough to reset the brute-force counter for that IP address and to evict the account's other sessions under the session limit, before the second factor was checked. The challenge now runs ahead of both.
-* New: a limit of 10 incorrect codes per account in 15 minutes, counted across every login attempt. The old limit was per attempt, and anyone with the password could start a new attempt at will. Reaching the limit records a "2fa_locked" event, triggers your alerts, and tells the user to change their password, because whoever entered those codes had it.
-* Codes are compared in constant time, and codes typed with spaces (as some apps display them) are accepted.
+1.1.34 was held back by the WordPress.org automated security review and never reached any site; this release carries its QR code fix.
+* Fixed (security, reported by the WordPress.org automated security review): the session WordPress creates before the code is asked for stayed valid on the server, so its cookies worked without a code. It is now revoked first.
+* Fixed (security): users who enrolled in 2FA voluntarily were never asked for a code; XML-RPC accepted a bare password for 2FA accounts (they now need an application password); the correct password alone reset the brute-force counter and evicted other sessions before the second factor was checked.
+* New: at most 10 incorrect codes per account in 15 minutes, across all login attempts, with a "2fa_locked" event and alert. Codes are compared in constant time and accepted with spaces.
 
 = 1.1.34 - Two-Factor QR Codes Now Scan =
-* Fixed (important): the QR code shown when setting up an authenticator app (Google Authenticator, Microsoft Authenticator, Authy and others) could not be scanned. QR codes above a certain size must carry a small "version information" pattern, and the built-in generator never drew it, so the code's own data was written into that space and no scanner could read the result. A setup link is always long enough to need that size, so this affected every site. Typing the setup key in by hand still worked, which is how 2FA could be enabled at all.
-* Fixed: one of the two copies of the QR code's format information was drawn back to front. Most scanners fall back to the other copy, but it was still invalid.
-* Fixed: on sites with a long title, setting up 2FA failed outright with "Request failed", showing neither a QR code nor the key to type in. The setup link is now kept within what a QR code can hold, and if a code ever cannot be drawn the key is still shown for manual entry.
-* Fixed: switching the method dropdown away from "Authenticator App" and back generated a new secret, so a code you had already scanned would never be accepted.
-* Fixed: a site title containing "&" or an apostrophe appeared in the authenticator app as "&amp;" or "&#039;", and a colon in the title could confuse the app's account name.
-* Verified against an independent QR decoder for every code size the plugin produces, and against the published TOTP test vectors. If 2FA setup failed for you before, simply run it again.
+* Fixed (important): the authenticator setup QR code could not be scanned on any site, because the built-in generator never drew the "version information" pattern that codes of that size need, and one copy of the format information was drawn back to front. Now verified against an independent decoder and the published TOTP test vectors; if setup failed before, run it again.
+* Fixed: 2FA setup failing with "Request failed" on sites with a long title, a new secret after switching the method dropdown back, and "&amp;" in the app's account name.
 
 = 1.1.33 - The Setup Wizard Runs on Activation Again =
 * Fixed: activating the plugin did nothing visible. The Setup Wizard now opens once, only for the administrator who clicked Activate, never during bulk or network activation or on a configured site. A dismissable prompt on the Plugins list and dashboard covers the cases the redirect skips.
@@ -438,6 +435,9 @@ A top-to-bottom review of every module; migrations run on their own after updati
 * Initial release and its follow-ups: WAF, brute-force protection, malware scanner, post-breach recovery, IP blocking, visitor and audit logs, hardening, rate limiter, real-time dashboard, setup wizard, inner sidebar navigation, GeoIP, custom login URL, password policy, honeypot, security headers, two-factor authentication, notifications, AI crawlers, REST API policies, session security, outbound monitor and cron guard. Prefix migration to aswp_ with automatic database migration.
 
 == Upgrade Notice ==
+
+= 1.1.51 =
+The IP Whitelist takes IP ranges (CIDR, IPv4 and IPv6). Integrations that use the python-httpx library are no longer banned by the firewall's scanner rule.
 
 = 1.1.50 =
 Fixes connections to services such as Mollie failing with "cURL error 60" on some hosts while the Outbound Monitor was on.

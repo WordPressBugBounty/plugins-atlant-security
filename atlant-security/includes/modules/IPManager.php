@@ -503,9 +503,8 @@ class IPManager {
         $block_detail = $wpdb->get_row( $wpdb->prepare(
             "SELECT reason, permanent, blocked_until, created_at FROM {$wpdb->prefix}aswp_blocked_ips WHERE ip = %s", $ip
         ) );
-        $is_whitelisted = (bool) $wpdb->get_var( $wpdb->prepare(
-            "SELECT id FROM {$wpdb->prefix}aswp_whitelist WHERE type='ip' AND value=%s", $ip
-        ) );
+        // The address, or a whitelisted range that holds it.
+        $is_whitelisted = class_exists( '\FortressWP\Whitelist' ) && \FortressWP\Whitelist::is_listed( $ip );
         $pages = $wpdb->get_results( $wpdb->prepare(
             "SELECT url, page_title, created_at, method, status_code, ua_family, os_family, is_bot, is_blocked, block_reason, user_agent
                FROM {$wpdb->prefix}aswp_visitor_log
@@ -570,7 +569,7 @@ class IPManager {
         $whitelisted = self::get_whitelisted_ips_set();
         foreach ( $rows as $row ) {
             $row->is_blocked_now   = isset( $blocked_ips[ $row->ip ] );
-            $row->is_whitelisted   = isset( $whitelisted[ $row->ip ] );
+            $row->is_whitelisted   = self::is_in_whitelist_set( (string) $row->ip, $whitelisted );
         }
 
         $stray = ob_get_clean();
@@ -668,7 +667,7 @@ class IPManager {
             $whitelisted = self::get_whitelisted_ips_set();
             foreach ( $rows as $row ) {
                 $row->is_blocked_now = isset( $blocked_ips[ $row->ip ] );
-                $row->is_whitelisted = isset( $whitelisted[ $row->ip ] );
+                $row->is_whitelisted = self::is_in_whitelist_set( (string) $row->ip, $whitelisted );
             }
 
             // Discard any stray output (PHP notices/warnings/SQL errors) before sending JSON.
@@ -767,9 +766,15 @@ class IPManager {
                 AND ip NOT IN (SELECT value FROM {$wpdb->prefix}aswp_whitelist WHERE type = 'ip')
               GROUP BY ip
               ORDER BY hits DESC
-              LIMIT 10",
+              LIMIT 30",
             $cutoff_24h
         ) );
+        // Whitelisted ranges (1.1.51 on) are left out here, after the query.
+        $whitelisted = self::get_whitelisted_ips_set();
+        $top_ips     = array_slice( array_values( array_filter(
+            (array) $top_ips,
+            static fn( $tip ) => ! self::is_in_whitelist_set( (string) $tip->ip, $whitelisted )
+        ) ), 0, 10 );
         // Enrich with real-time block status
         $blocked_ips = self::get_blocked_ips_set();
         foreach ( $top_ips as $tip ) {
@@ -829,6 +834,20 @@ class IPManager {
         return array_flip( $ips );
     }
 
+    /**
+     * True when the address is in a set from get_whitelisted_ips_set(): an
+     * entry of its own, or a whitelisted range that holds it.
+     *
+     * @param array<string,int> $set
+     */
+    private static function is_in_whitelist_set( string $ip, array $set ): bool {
+        if ( isset( $set[ $ip ] ) ) {
+            return true;
+        }
+        $ranges = array_filter( array_map( 'strval', array_keys( $set ) ), static fn( string $v ): bool => str_contains( $v, '/' ) );
+        return $ranges && class_exists( '\FortressWP\Whitelist' ) && \FortressWP\Whitelist::matches_any( $ip, $ranges );
+    }
+
     private static function get_whitelisted_ips_set(): array {
         global $wpdb;
         // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- static query with no user input; security data must not be served from cache
@@ -839,7 +858,8 @@ class IPManager {
         return array_flip( $ips );
     }
 
-    private static function audit( string $action, string $obj_type, string $obj_id, string $desc ): void {
+    /** Public since 1.1.51: the IP Whitelist page's handlers (Plugin.php) log through it too. */
+    public static function audit( string $action, string $obj_type, string $obj_id, string $desc ): void {
         global $wpdb;
         // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- security data must not be served from cache
         $wpdb->insert(

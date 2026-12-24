@@ -553,7 +553,9 @@ class Admin {
         }
         $own = '' !== ( $status['visitor'] ?? '' ) ? ' (<code>' . esc_html( (string) $status['visitor'] ) . '</code>)' : '';
         return ' Your IP Whitelist holds <code>' . implode( '</code>, <code>', $rows ) . '</code>: '
-            . ( 1 === count( $rows ) ? 'that is a Cloudflare server' : 'those are Cloudflare servers' )
+            . ( str_contains( implode( ' ', $rows ), '/' )
+                ? ( 1 === count( $rows ) ? 'that holds Cloudflare servers' : 'those hold Cloudflare servers' )
+                : ( 1 === count( $rows ) ? 'that is a Cloudflare server' : 'those are Cloudflare servers' ) )
             . ', not you. ' . ( 'working' === ( $status['state'] ?? '' ) ? 'The plugin sees your own address' : 'With the switch on the plugin sees your own address' ) . $own . ', which '
             . ( ! empty( $status['visitor_listed'] )
                 ? 'is on the list as well, so nothing more is needed; the Cloudflare ' . ( 1 === count( $rows ) ? 'entry' : 'entries' ) . ' can go.'

@@ -243,8 +243,12 @@ class WAF {
             // Named scanners - match known User-Agent signatures.
             // WPScan default: "WPScan v3.x.x (https://wpscan.com/...)"
             // WPScan w/ Typhoeus: header set by Ruby http library Typhoeus/Ethon
+            // "httpx" is ProjectDiscovery's probe; "python-httpx/0.28" and
+            // "httpx.rb/1.2" are Python and Ruby HTTP libraries (as
+            // python-requests is) and go to scanner_tool_ua below. Until 1.1.51 it matched here, and one
+            // request from an integration built on it banned its address.
             [ 'id' => 'scanner_named', 'cat' => 'scanner', 'sev' => 10,'name' => 'Security Scanner Detected',
-              'pattern' => '/(?:sqlmap|nikto|nmap|masscan|wpscan|wpvulndb|dirbuster|gobuster|nuclei|acunetix|nessus|burpsuite|zaproxy|havij|openvas|vega\/|wfuzz|ffuf|feroxbuster|httpx|subfinder|amass|katana|jaeles|xsstrike|dalfox|commix|tplmap)/i',
+              'pattern' => '/(?:sqlmap|nikto|nmap|masscan|wpscan|wpvulndb|dirbuster|gobuster|nuclei|acunetix|nessus|burpsuite|zaproxy|havij|openvas|vega\/|wfuzz|ffuf|feroxbuster|(?<!python-)httpx(?!\.rb)|subfinder|amass|katana|jaeles|xsstrike|dalfox|commix|tplmap)/i',
               'fields'  => [ 'ua' ] ],
 
             // Automated HTTP libraries - real browsers never expose these UAs.
@@ -254,7 +258,7 @@ class WAF {
             // address is not banned for it (auto-block starts at 8). At 8 one
             // request from a mobile app or an integration banned its address.
             [ 'id' => 'scanner_tool_ua', 'cat' => 'scanner', 'sev' => 7,'name' => 'Automated Tool User-Agent',
-              'pattern' => '/(?:^Go-http-client|^python-requests|^python-urllib|^python\/|^libwww-perl|^Faraday|^aiohttp|^node-fetch|^undici|^axios|^got\/\d|^Java\/|^Apache-HttpClient|^okhttp|^Ruby|^Typhoeus|^Mechanize|^PHPCrawl|^Scrapy|^colly|^PycURL|^Wget|^Curl\/|^lwp-trivial|^libcurl|^Jakarta|^Jersey|^Embarcadero|^Deno\/|^Bun\/)/i',
+              'pattern' => '/(?:^Go-http-client|^python-requests|^python-httpx|^httpx\.rb\/|^python-urllib|^python\/|^libwww-perl|^Faraday|^aiohttp|^node-fetch|^undici|^axios|^got\/\d|^Java\/|^Apache-HttpClient|^okhttp|^Ruby|^Typhoeus|^Mechanize|^PHPCrawl|^Scrapy|^colly|^PycURL|^Wget|^Curl\/|^lwp-trivial|^libcurl|^Jakarta|^Jersey|^Embarcadero|^Deno\/|^Bun\/)/i',
               'fields'  => [ 'ua' ] ],
 
             // ── Scanner Detection (Path-based) ─────────────────────────────

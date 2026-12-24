@@ -294,9 +294,10 @@ decodeEntities = function ( str ) {
         if ( $( '#whitelist-table' ).length ) return; // that page has its own handler
         const $btn = $( this );
         const id   = $btn.data( 'id' );
-        const ip   = $btn.data( 'ip' );
-        const msg  = ip === aswp.my_ip
-            ? 'This is YOUR address. Removing it from the whitelist could lock you out of wp-admin. Remove it anyway?'
+        const ip   = $btn.attr( 'data-ip' );
+        // data-me: your address, or a range that holds it.
+        const msg  = ( $btn.attr( 'data-me' ) === '1' || ip === aswp.my_ip )
+            ? 'This entry covers YOUR address. Removing it from the whitelist could lock you out of wp-admin. Remove it anyway?'
             : 'Remove ' + ip + ' from the whitelist?';
         if ( ! confirm( msg ) ) return;
         $btn.prop( 'disabled', true );
@@ -1213,7 +1214,7 @@ decodeEntities = function ( str ) {
 
         // ── Add IP ───────────────────────────────────────────────────────────
         function addToWhitelist( ip, label, $resultEl ) {
-            if ( ! ip ) { showWlResult( $resultEl, 'Enter an IP address.', 'error' ); return; }
+            if ( ! ip ) { showWlResult( $resultEl, 'Enter an IP address or a range.', 'error' ); return; }
             $.ajax( {
                 url:    aswp.ajax_url,
                 method: 'POST',
@@ -1224,7 +1225,7 @@ decodeEntities = function ( str ) {
                         renderWhitelistTable( res.data.whitelist );
                         $( '#wl-add-ip' ).val( '' );
                         $( '#wl-add-label' ).val( '' );
-                        showToast( '✅ ' + ip + ' whitelisted.', 'success' );
+                        showToast( '✅ ' + ( res.data.entry || ip ) + ' whitelisted.', 'success' );
                     } else {
                         showWlResult( $resultEl, res.data.message || 'Error.', 'error' );
                     }
@@ -1266,10 +1267,11 @@ decodeEntities = function ( str ) {
         // ── Remove IP ────────────────────────────────────────────────────────
         $( document ).on( 'click', '.aswp-remove-wl-btn', function () {
             const id  = $( this ).data( 'id' );
-            const ip  = $( this ).data( 'ip' );
-            const isMe = ip === aswp.my_ip;
+            const ip  = $( this ).attr( 'data-ip' );
+            // data-me: the entry is your address, or a range that holds it.
+            const isMe = $( this ).attr( 'data-me' ) === '1' || ip === aswp.my_ip;
             const msg  = isMe
-                ? '⚠️ This is YOUR IP! Removing it could lock you out of wp-admin. Are you sure?'
+                ? '⚠️ This entry covers YOUR IP! Removing it could lock you out of wp-admin. Are you sure?'
                 : 'Remove ' + ip + ' from the whitelist?';
             if ( ! confirm( msg ) ) return;
 
@@ -1301,7 +1303,7 @@ decodeEntities = function ( str ) {
         }
 
         const rows = items.map( w => {
-            const isMe = w.value === aswp.my_ip;
+            const isMe = !! w.covers_me || w.value === aswp.my_ip;
             const label = w.label ? escHtml( w.label ) : '<em style="color:var(--c-text-3)">No label</em>';
             const removeStyle = isMe ? 'style="border-color:#c0392b;color:#c0392b"' : '';
             const removeText  = isMe ? '⚠ Remove (locks you out!)' : '✕ Remove';
@@ -1315,7 +1317,7 @@ decodeEntities = function ( str ) {
                 <td><em style="color:var(--c-text-3)">-</em></td>
                 <td>
                     <button class="aswp-btn aswp-btn--sm aswp-btn--ghost aswp-remove-wl-btn"
-                            data-id="${ escAttr( w.id ) }" data-ip="${ escAttr( w.value ) }" ${ removeStyle }>
+                            data-id="${ escAttr( w.id ) }" data-ip="${ escAttr( w.value ) }" ${ isMe ? 'data-me="1"' : '' } ${ removeStyle }>
                         ${ removeText }
                     </button>
                 </td>

@@ -139,7 +139,7 @@
                                 <?php if ( $w->label ) : ?>
                                     <span class="aswp-wl-label"><?php echo esc_html( $w->label ); ?></span>
                                 <?php endif; ?>
-                                <button class="aswp-btn-link aswp-remove-wl-btn" data-id="<?php echo esc_attr( $w->id ); ?>" data-ip="<?php echo esc_attr( $w->value ); ?>" title="Remove from whitelist" aria-label="Remove from whitelist">✕</button>
+                                <button class="aswp-btn-link aswp-remove-wl-btn" data-id="<?php echo esc_attr( $w->id ); ?>" data-ip="<?php echo esc_attr( $w->value ); ?>"<?php echo \FortressWP\Whitelist::entry_covers( (string) $w->value, \FortressWP\Whitelist::my_ip() ) ? ' data-me="1"' : ''; ?> title="Remove from whitelist" aria-label="Remove from whitelist">✕</button>
                             </li>
                         <?php endforeach; ?>
                     </ul>

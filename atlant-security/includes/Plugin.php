@@ -333,14 +333,24 @@ class Plugin {
         $ip    = isset( $_POST['ip'] )    ? sanitize_text_field( wp_unslash( $_POST['ip'] ) )    : '';
         $label = isset( $_POST['label'] ) ? sanitize_text_field( wp_unslash( $_POST['label'] ) ) : '';
 
-        if ( ! filter_var( $ip, FILTER_VALIDATE_IP ) ) {
-            wp_send_json_error( [ 'message' => 'Invalid IP address.' ] );
+        // One address, or a range such as 203.0.113.0/24 (1.1.51 on).
+        $parsed = \FortressWP\Whitelist::parse_entry( $ip );
+        if ( '' === $parsed['entry'] ) {
+            wp_send_json_error( [ 'message' => $parsed['error'] ] );
+        }
+        $ip      = $parsed['entry'];
+        $problem = \FortressWP\Whitelist::range_problem( $ip );
+        if ( '' !== $problem ) {
+            wp_send_json_error( [ 'message' => $problem ] );
         }
 
         $ok = \FortressWP\Whitelist::add( $ip, $label );
         if ( $ok ) {
+            $size = self::range_size( $ip );
+            self::audit_whitelist( 'whitelist_ip', $ip, "Whitelisted $ip" . ( '' !== $size ? " ($size)" : '' ) );
             wp_send_json_success( [
-                'message'   => "$ip added to whitelist.",
+                'message'   => "$ip added to whitelist." . ( '' !== $size ? " It holds $size." : '' ),
+                'entry'     => $ip,
                 'whitelist' => \FortressWP\Whitelist::get_all(),
             ] );
         } else {
@@ -355,7 +365,11 @@ class Plugin {
         $id = isset( $_POST['id'] ) ? (int) $_POST['id'] : 0;
         if ( ! $id ) wp_send_json_error( [ 'message' => 'Invalid ID.' ] );
 
-        $ok = \FortressWP\Whitelist::remove( $id );
+        $value = \FortressWP\Whitelist::value_of( $id );
+        $ok    = \FortressWP\Whitelist::remove( $id );
+        if ( $ok && '' !== $value ) {
+            self::audit_whitelist( 'unwhitelist_ip', $value, "Removed $value from the whitelist" );
+        }
         wp_send_json_success( [
             'message'   => $ok ? 'Removed from whitelist.' : 'Entry not found.',
             'whitelist' => \FortressWP\Whitelist::get_all(),
@@ -384,6 +398,25 @@ class Plugin {
             'ip'        => $ip,
             'whitelist' => \FortressWP\Whitelist::get_all(),
         ] );
+    }
+
+    /** "65,536 addresses" for an IPv4 range, "a /48 range" for IPv6, '' for one address. */
+    private static function range_size( string $entry ): string {
+        if ( ! str_contains( $entry, '/' ) ) {
+            return '';
+        }
+        $bits = (int) substr( $entry, strpos( $entry, '/' ) + 1 );
+        if ( str_contains( $entry, ':' ) ) {
+            return 'a /' . $bits . ' range';
+        }
+        return number_format( 2 ** ( 32 - $bits ) ) . ' addresses';
+    }
+
+    /** Whitelist changes on the IP Whitelist page go in the audit log, as the IP Block List's do. */
+    private static function audit_whitelist( string $action, string $value, string $description ): void {
+        if ( is_callable( [ '\FortressWP\modules\IPManager', 'audit' ] ) ) {
+            \FortressWP\modules\IPManager::audit( $action, 'ip', $value, $description );
+        }
     }
 
     // ── WAF AJAX handler ──────────────────────────────────────────────────────
@@ -429,6 +462,10 @@ class Plugin {
     // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- security data must not be served from cache
     public function cleanup_logs(): void {
         global $wpdb;
+        // Keeps the "there are whitelisted ranges" flag true to the table.
+        if ( class_exists( 'FortressWP\\Whitelist' ) ) {
+            \FortressWP\Whitelist::refresh_ranges();
+        }
         // Limited to 1..365 on read: a stored 0 (possible before 1.1.42) made the
         // cutoff "now" and this hourly job deleted every log row.
         $days    = SettingsSpec::int( 'aswp_log_retention_days' );

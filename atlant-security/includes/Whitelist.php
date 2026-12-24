@@ -111,6 +111,23 @@ class Whitelist {
         // treats `_` in the prefix as a wildcard and false-matches similarly
         // named tables on shared databases. This is documented in CLAUDE.md
         // as a known gotcha.
+        if ( ! self::table_exists() ) return false;
+
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- security data must not be served from cache
+        if ( $wpdb->get_var( $wpdb->prepare(
+            "SELECT id FROM {$wpdb->prefix}aswp_whitelist
+              WHERE type = 'ip'
+                AND value = %s
+              LIMIT 1",
+            $ip
+        ) ) ) {
+            return true;
+        }
+        return self::in_whitelisted_range( $ip );
+    }
+
+    private static function table_exists(): bool {
+        global $wpdb;
         static $table_exists = null;
         if ( $table_exists === null ) {
             // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- security data must not be served from cache
@@ -120,16 +137,237 @@ class Whitelist {
                 $wpdb->prefix . 'aswp_whitelist'
             ) );
         }
-        if ( ! $table_exists ) return false;
+        return $table_exists;
+    }
 
+    /** Range entries for this request (null: not read yet). */
+    private static ?array $ranges = null;
+
+    /**
+     * True when a whitelisted range (1.1.51 on) holds the address. The
+     * ranges are read only while `aswp_whitelist_has_ranges` says there are
+     * some (add() and remove() keep it, the IP Whitelist page checks it), so
+     * a site without ranges runs the one query it always ran.
+     */
+    private static function in_whitelisted_range( string $ip ): bool {
+        if ( ! get_option( 'aswp_whitelist_has_ranges', false ) ) {
+            return false;
+        }
+        if ( null === self::$ranges ) {
+            self::$ranges = self::read_ranges();
+        }
+        return self::matches_any( $ip, self::$ranges );
+    }
+
+    /** @return string[] The range entries in the table. */
+    private static function read_ranges(): array {
+        global $wpdb;
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- security data must not be served from cache
-        return (bool) $wpdb->get_var( $wpdb->prepare(
-            "SELECT id FROM {$wpdb->prefix}aswp_whitelist
-              WHERE type = 'ip'
-                AND value = %s
-              LIMIT 1",
-            $ip
+        $values = $wpdb->get_col( $wpdb->prepare(
+            "SELECT value FROM {$wpdb->prefix}aswp_whitelist WHERE type = 'ip' AND value LIKE %s",
+            '%/%'
         ) );
+        return array_values( array_filter( (array) $values, 'is_string' ) );
+    }
+
+    /**
+     * Re-reads the ranges and records whether there are any, in an
+     * autoloaded option: it must exist on every site (0 when there are no
+     * ranges), or get_option() would ask the database for it on every
+     * request. Run on update (main file), by the hourly log cleanup, and
+     * whenever an entry is added or removed or the list is shown.
+     */
+    public static function refresh_ranges(): void {
+        self::$cache  = [];
+        self::$ranges = self::table_exists() ? self::read_ranges() : [];
+        $has          = ! empty( self::$ranges );
+        $stored       = get_option( 'aswp_whitelist_has_ranges', null );
+        if ( null === $stored || false === $stored || (bool) $stored !== $has ) {
+            update_option( 'aswp_whitelist_has_ranges', $has ? 1 : 0, true );
+        }
+    }
+
+    /**
+     * True when an IP Whitelist entry (an address, or since 1.1.51 a range)
+     * holds the address. Only the table: unlike is_allowed(), not the
+     * logged-in administrator's grace or the crawler switches, so pages can
+     * say whether an address is really listed.
+     */
+    public static function is_listed( string $ip ): bool {
+        return '' !== $ip && self::in_whitelist_table( $ip );
+    }
+
+    /**
+     * True when any of these whitelist entries holds the address.
+     *
+     * @param array<int|string,mixed> $entries Entry values as stored.
+     */
+    public static function matches_any( string $ip, array $entries ): bool {
+        foreach ( $entries as $entry ) {
+            if ( is_string( $entry ) && self::entry_covers( $entry, $ip ) ) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * True when one whitelist entry holds the address: the same address, or
+     * a range that contains it. A range counts only in the exact form
+     * parse_entry() stores, so a row written some other way (by hand in the
+     * database, with "/0", with host bits or "/8abc") holds nothing; an
+     * entry that exempts the whole internet must not be possible.
+     */
+    public static function entry_covers( string $entry, string $ip ): bool {
+        if ( '' === $ip ) {
+            return false;
+        }
+        if ( ! str_contains( $entry, '/' ) ) {
+            // As the table's `value = %s` compares: without regard to case
+            // (an IPv6 address typed in capitals) or trailing spaces.
+            return 0 === strcasecmp( rtrim( $entry ), $ip );
+        }
+        static $valid = [];
+        if ( ! isset( $valid[ $entry ] ) ) {
+            $valid[ $entry ] = self::parse_entry( $entry )['entry'] === $entry;
+        }
+        return $valid[ $entry ] && self::ip_in_cidr( $ip, $entry );
+    }
+
+    /** Widest ranges the IP Whitelist takes: /8 for IPv4 (16.7 million addresses), /32 for IPv6. */
+    public const MIN_PREFIX_V4 = 8;
+    public const MIN_PREFIX_V6 = 32;
+
+    /**
+     * Reads what an administrator typed as a whitelist entry: one address
+     * (stored as typed, as it always was), or a range as address/prefix
+     * (stored as its network address, so 160.79.104.9/21 is kept as
+     * 160.79.104.0/21 and a second spelling of it is a duplicate). A range
+     * of one address (/32, /128) is stored as that address.
+     *
+     * @return array{entry:string,error:string} entry '' and an error when it is neither.
+     */
+    public static function parse_entry( string $raw ): array {
+        $raw = trim( $raw );
+        if ( '' === $raw ) {
+            return [ 'entry' => '', 'error' => 'Enter an IP address or a range such as 203.0.113.0/24.' ];
+        }
+        if ( ! str_contains( $raw, '/' ) ) {
+            return false !== filter_var( $raw, FILTER_VALIDATE_IP )
+                ? [ 'entry' => $raw, 'error' => '' ]
+                : [ 'entry' => '', 'error' => 'Invalid IP address. Enter one address (203.0.113.42) or a range (203.0.113.0/24, 2001:db8::/48).' ];
+        }
+        $bad = [ 'entry' => '', 'error' => 'Invalid range. Write it as address/prefix, for example 203.0.113.0/24 or 2001:db8::/48.' ];
+        // Digits only after the slash: ip_in_cidr() still reads "/8abc" as 8
+        // for old Trusted Proxy entries, a new entry must not.
+        if ( 1 !== preg_match( '#^([0-9A-Fa-f:.]+)/(\d{1,3})$#D', $raw, $m ) ) {
+            return $bad;
+        }
+        if ( false === filter_var( $m[1], FILTER_VALIDATE_IP ) ) {
+            return $bad;
+        }
+        $bin = inet_pton( $m[1] );
+        if ( false === $bin ) {
+            return $bad;
+        }
+        $max  = strlen( $bin ) * 8;
+        $bits = (int) $m[2];
+        $min  = 32 === $max ? self::MIN_PREFIX_V4 : self::MIN_PREFIX_V6;
+        if ( $bits > $max ) {
+            return $bad;
+        }
+        if ( $bits < $min ) {
+            return [
+                'entry' => '',
+                'error' => sprintf( 'That range is too wide: a whitelisted range skips every security check, so the widest allowed is /%d for %s.', $min, 32 === $max ? 'IPv4' : 'IPv6' ),
+            ];
+        }
+        $mask = str_repeat( "\xff", intdiv( $bits, 8 ) );
+        if ( $bits % 8 ) {
+            $mask .= chr( ( 0xff << ( 8 - $bits % 8 ) ) & 0xff );
+        }
+        $mask    = str_pad( $mask, strlen( $bin ), "\x00" );
+        $network = inet_ntop( $bin & $mask );
+        if ( false === $network ) {
+            return $bad;
+        }
+        // IPv4 written as IPv6 (::ffff:a.b.c.d, ::a.b.c.d): the plugin reads
+        // those addresses as IPv4, so such a range would hold nothing, and
+        // ::ffff:0.0.0.0/96 would be all of IPv4 past the /8 limit.
+        if ( 128 === $max && $bits < $max && ( self::ranges_overlap( $network . '/' . $bits, '::ffff:0:0/96' ) || self::ranges_overlap( $network . '/' . $bits, '::/96' ) ) ) {
+            return [ 'entry' => '', 'error' => 'Write an IPv4 range in IPv4 form, for example 203.0.113.0/24.' ];
+        }
+        return [ 'entry' => $bits === $max ? $network : $network . '/' . $bits, 'error' => '' ];
+    }
+
+    /**
+     * Why a range from parse_entry() must not be listed ('' when it may):
+     * it would exempt every visitor rather than the addresses it names.
+     *  - loopback: behind a proxy on the same server every visitor comes
+     *    from 127.0.0.1 or ::1;
+     *  - Cloudflare's servers: every visitor arrives from them while the
+     *    plugin reads the address Cloudflare connected from, and anyone's
+     *    Cloudflare Worker sends from them too;
+     *  - the address this administrator's own request came from, when that
+     *    request came through a proxy (proxy_hint()): then the range holds
+     *    the proxy, which every visitor shares.
+     * A single address is not checked here: listing one was always possible.
+     */
+    public static function range_problem( string $entry ): string {
+        if ( ! str_contains( $entry, '/' ) ) {
+            return '';
+        }
+        foreach ( [ '127.0.0.1', '::1' ] as $loop ) {
+            if ( self::ip_in_cidr( $loop, $entry ) ) {
+                return 'That range holds the server itself (' . $loop . '). Behind a proxy on the same server every visitor comes from that address, so the range would exempt everyone.';
+            }
+        }
+        foreach ( self::get_cloudflare_ranges() as $cf ) {
+            if ( self::ranges_overlap( $entry, (string) $cf ) ) {
+                return 'That range holds Cloudflare servers (' . $cf . '). Every visitor of a site behind Cloudflare arrives from them, and so do Cloudflare Workers anyone can run, so it would exempt everyone. If the plugin shows a Cloudflare address as yours, see "Site is behind Cloudflare" under Settings.';
+            }
+        }
+        $remote = isset( $_SERVER['REMOTE_ADDR'] ) ? RequestLogger::normalize_ip( sanitize_text_field( wp_unslash( (string) $_SERVER['REMOTE_ADDR'] ) ) ) : '';
+        if ( '' !== $remote && self::ip_in_cidr( $remote, $entry )
+             && ( ! empty( self::proxy_hint() ) || self::request_forwarded_by( $remote ) ) ) {
+            return 'That range holds ' . $remote . ', a proxy your own requests come through (or a browser extension adds a forwarding header). If every visitor comes through it, the range would exempt everyone. If it is your office\'s own proxy and the site is only for that network, list its address on its own.';
+        }
+        return '';
+    }
+
+    /**
+     * True when this request came from $remote on behalf of someone else: it
+     * names another address in a forwarding header, and $remote is not a
+     * listed trusted proxy (the plugin then reads visitors past it, so a range
+     * holding it does not cover them). Only used to refuse a whitelist range.
+     */
+    private static function request_forwarded_by( string $remote ): bool {
+        if ( RequestLogger::is_trusted_proxy( $remote ) ) {
+            return false;
+        }
+        foreach ( [ 'HTTP_X_FORWARDED_FOR', 'HTTP_X_REAL_IP', 'HTTP_FORWARDED', 'HTTP_TRUE_CLIENT_IP', 'HTTP_X_CLIENT_IP', 'HTTP_CF_CONNECTING_IP', 'HTTP_FASTLY_CLIENT_IP', 'HTTP_X_CLUSTER_CLIENT_IP' ] as $key ) {
+            if ( empty( $_SERVER[ $key ] ) || ! is_string( $_SERVER[ $key ] ) ) {
+                continue;
+            }
+            $value = sanitize_text_field( wp_unslash( $_SERVER[ $key ] ) );
+            // Forwarded: for=1.2.3.4;proto=https, for="1.2.3.4:4711",
+            // for="[2001:db8::1]:443", several for= in one header.
+            if ( 'HTTP_FORWARDED' === $key ) {
+                preg_match_all( '/for="?(?:\[([0-9a-f:.]+)\]|(\d{1,3}(?:\.\d{1,3}){3})|([0-9a-f:]+))/i', $value, $m, PREG_SET_ORDER );
+                $found = [];
+                foreach ( $m as $set ) {
+                    $found[] = (string) ( ( $set[1] ?? "" ) ?: ( ( $set[2] ?? "" ) ?: ( $set[3] ?? "" ) ) );
+                }
+                $value = implode( ',', $found );
+            }
+            foreach ( explode( ',', $value ) as $part ) {
+                $ip = RequestLogger::normalize_ip( trim( $part ) );
+                if ( '' !== $ip && false !== filter_var( $ip, FILTER_VALIDATE_IP ) && $ip !== $remote ) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     /**
@@ -290,7 +528,24 @@ class Whitelist {
             'ip'
         ) );
         foreach ( (array) $rows as $row ) {
-            $ip = RequestLogger::normalize_ip( (string) ( $row->value ?? '' ) );
+            $value = (string) ( $row->value ?? '' );
+            if ( str_contains( $value, '/' ) ) {
+                // A range (1.1.51 on): it lists the visitor when it holds the
+                // visitor's address, and is a Cloudflare entry when it
+                // shares addresses with a Cloudflare range.
+                if ( '' !== $visitor && self::entry_covers( $value, $visitor ) ) {
+                    $out['visitor_listed'] = true;
+                } elseif ( count( $out['edge_rows'] ) < 5 && self::entry_covers( $value, explode( '/', $value )[0] ) ) {
+                    foreach ( $ranges as $range ) {
+                        if ( self::ranges_overlap( $value, (string) $range ) ) {
+                            $out['edge_rows'][] = $value;
+                            break;
+                        }
+                    }
+                }
+                continue;
+            }
+            $ip = RequestLogger::normalize_ip( $value );
             if ( '' === $ip ) {
                 continue;
             }
@@ -816,11 +1071,26 @@ class Whitelist {
         return ( $ip_bin & $mask ) === ( $subnet_bin & $mask );
     }
 
+    /**
+     * True when two ranges share addresses: one of them holds the other's
+     * first address (ranges are either nested or apart).
+     */
+    private static function ranges_overlap( string $a, string $b ): bool {
+        return self::ip_in_cidr( explode( '/', $a )[0], $b ) || self::ip_in_cidr( explode( '/', $b )[0], $a );
+    }
+
     // ── Management API ─────────────────────────────────────────────────────────
 
+    /**
+     * Adds an address, or since 1.1.51 a range (parse_entry()), to the list.
+     * A single address is also taken off the block list; addresses blocked
+     * inside a new range stay listed there, but nothing enforces their block
+     * while the range is whitelisted (every check asks is_allowed() first).
+     */
     public static function add( string $ip, string $label = '', int $by_user = 0 ): bool {
         global $wpdb;
-        if ( ! filter_var( $ip, FILTER_VALIDATE_IP ) ) return false;
+        $ip = self::parse_entry( $ip )['entry'];
+        if ( '' === $ip || '' !== self::range_problem( $ip ) ) return false;
 
         // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- security data must not be served from cache
 
@@ -846,9 +1116,22 @@ class Whitelist {
 
         // phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
 
-        // Bust cache
-        unset( self::$cache[ $ip ] );
+        // Bust cache (all of it: a range covers more than its own text)
+        self::$cache = [];
+        if ( $ok && str_contains( $ip, '/' ) ) {
+            self::refresh_ranges();
+        }
         return $ok;
+    }
+
+    /** The value of one entry ('' when there is no such entry). */
+    public static function value_of( int $id ): string {
+        global $wpdb;
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- security data must not be served from cache
+        $row = $wpdb->get_row( $wpdb->prepare(
+            "SELECT value FROM {$wpdb->prefix}aswp_whitelist WHERE id=%d", $id
+        ) );
+        return $row ? (string) $row->value : '';
     }
 
     public static function remove( int $id ): bool {
@@ -860,15 +1143,36 @@ class Whitelist {
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- security data must not be served from cache
         $ok  = (bool) $wpdb->delete( $wpdb->prefix . 'aswp_whitelist', [ 'id' => $id ], [ '%d' ] );
         if ( $ok && $row ) {
-            unset( self::$cache[ $row->value ] );
+            self::$cache = [];
+            if ( str_contains( (string) $row->value, '/' ) ) {
+                self::refresh_ranges();
+            }
         }
         return $ok;
     }
 
+    /**
+     * Every entry, newest first, each with `covers_me`: whether it holds the
+     * address the plugin sees for the current request (the page marks it
+     * "You" and warns before it is removed).
+     */
     public static function get_all(): array {
+        $me   = self::my_ip();
+        $rows = [];
+        // The page that lists them keeps the "there are ranges" flag true.
+        self::refresh_ranges();
+        foreach ( self::get_rows() as $row ) {
+            $copy            = clone $row;
+            $copy->covers_me = self::entry_covers( (string) $row->value, $me );
+            $rows[]          = $copy;
+        }
+        return $rows;
+    }
+
+    private static function get_rows(): array {
         global $wpdb;
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- security data must not be served from cache
-        return $wpdb->get_results( $wpdb->prepare(
+        return (array) $wpdb->get_results( $wpdb->prepare(
             "SELECT id, type, value, label, created_by, created_at
                FROM {$wpdb->prefix}aswp_whitelist
               WHERE type = %s

@@ -5,7 +5,7 @@ Tags: security, firewall, two-factor authentication, brute force, login security
 Requires at least: 6.0
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 1.1.51
+Stable tag: 1.1.52
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -284,6 +284,12 @@ Off by default. When you choose Cloudflare Turnstile as the CAPTCHA provider, it
 
 == Changelog ==
 
+= 1.1.52 - Login Lockouts and Session Security =
+Thanks to Alam for the report on login lockouts.
+* Fixed (security): the lockout of one account stopped working once failed logins at 200 different accounts had come from one address within a day. Someone with an account of their own on the site could use this to guess the passwords of other accounts without being locked out. Each account's failure count is now kept on its own, so there is no limit to reach. Counts and lockouts recorded before the update still apply.
+* Fixed: with "Bind to User-Agent" on, users who are not administrators were logged out as often as once a minute on sites whose plugins send the site requests on the user's behalf, such as WooCommerce's Action Scheduler. Those requests carry the user's login cookie and WordPress's own User-Agent, so the session was ended as hijacked. The site now signs such requests, and only a signed request for that same session is let through; the same cookie from any other client still ends the session. The audit entry for a mismatch now names the request (method, path and AJAX action). Reported on the support forum.
+* Fixed: the session limit's "Destroy oldest session" removed nothing, while its audit entry said it had (for example "Destroyed 394 oldest session(s)"), so accounts kept every session they had ever opened. It now ends the oldest sessions at the next login, never the one just opened. The default limit is 3 and does not apply to administrators: people logged in on more devices will be logged out on the oldest ones. Set Max Sessions per User to 0 for no limit.
+
 = 1.1.51 - IP Ranges on the IP Whitelist =
 * New: the IP Whitelist takes ranges in CIDR notation, IPv4 and IPv6 (for example 203.0.113.0/24 or 2001:db8::/48), as well as single addresses. Every address in a listed range skips the firewall, rate limits, login lockouts, bot detection, the block list and the REST API rules, as a single whitelisted address does. Ranges wider than /8 (IPv4) or /32 (IPv6) are refused, as are ranges that hold the server itself, Cloudflare's servers or a proxy in front of the site, which would exempt every visitor. A range typed with host bits is stored as its network address. Adding and removing entries on the IP Whitelist page now goes in the audit log. Requested on the support forum.
 * Fixed: the firewall's "Security Scanner Detected" rule matched python-httpx, a common Python HTTP library, and banned the address after a single request. It is now treated as python-requests is: an automated-tool User-Agent, refused in Block mode but never banned for it.
@@ -435,6 +441,9 @@ A top-to-bottom review of every module; migrations run on their own after updati
 * Initial release and its follow-ups: WAF, brute-force protection, malware scanner, post-breach recovery, IP blocking, visitor and audit logs, hardening, rate limiter, real-time dashboard, setup wizard, inner sidebar navigation, GeoIP, custom login URL, password policy, honeypot, security headers, two-factor authentication, notifications, AI crawlers, REST API policies, session security, outbound monitor and cron guard. Prefix migration to aswp_ with automatic database migration.
 
 == Upgrade Notice ==
+
+= 1.1.52 =
+Security fix for login lockouts. The site's own background requests no longer log users out. The session limit (3 per user by default, administrators exempt) now really ends the oldest sessions: raise it or set it to 0 on the Session Security page if people use more devices.
 
 = 1.1.51 =
 The IP Whitelist takes IP ranges (CIDR, IPv4 and IPv6). Integrations that use the python-httpx library are no longer banned by the firewall's scanner rule.

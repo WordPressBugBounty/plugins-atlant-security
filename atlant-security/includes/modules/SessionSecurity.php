@@ -31,13 +31,8 @@ class SessionSecurity {
      *
      * WordPress stores sessions in `session_tokens` user-meta keyed by
      * `hash('sha256', $raw_token)` - see WP_User_Meta_Session_Tokens::hash_token().
-     * We key our fingerprint and activity maps by the SAME verifier so they
-     * line up with the keys returned from `WP_Session_Tokens::get_all()`.
-     *
-     * Historically this module mixed raw-token keys (from wp_get_session_token())
-     * with verifier keys (from get_all()), which meant the concurrent-session
-     * limiter could never actually destroy old sessions. Standardising on the
-     * verifier fixes both sides in one place.
+     * We key our fingerprint and activity maps by the SAME verifier, so they
+     * line up with sessions_by_verifier().
      *
      * @param string $raw_token Raw session token as stored in the auth cookie.
      * @return string SHA-256 verifier used as the meta-array key.
@@ -47,28 +42,95 @@ class SessionSecurity {
     }
 
     /**
-     * Remove a single session by its verifier hash.
+     * A user's live sessions, keyed by verifier.
      *
-     * `WP_Session_Tokens::destroy()` expects the RAW token (it hashes internally)
-     * - but `get_all()` returns already-hashed verifier keys. Passing a verifier
-     * to destroy() double-hashes and silently does nothing. The sessions are
-     * stored in the `session_tokens` user-meta, keyed by verifier, so we can
-     * safely drop the entry directly.
+     * `WP_Session_Tokens::get_all()` cannot give the keys: it returns
+     * `array_values()` of the sessions, numbered 0, 1, 2... Until 1.1.52 the
+     * session limit took those numbers for verifiers, found no session under
+     * any of them and removed nothing, while its audit entry said "Destroyed
+     * 394 oldest session(s)". The manager's own get_sessions() has them by
+     * verifier; it is protected, so it is called from the class's scope. That
+     * works for the user-meta store and for any store a plugin puts in its
+     * place through the session_token_manager filter.
      *
-     * @param int    $user_id  User whose session we are removing.
-     * @param string $verifier Hashed verifier as returned by get_all().
-     * @return bool True if the session row was removed.
+     * @return array<string, array> verifier => session
      */
-    private static function destroy_session_by_verifier( int $user_id, string $verifier ): bool {
-        $sessions = get_user_meta( $user_id, 'session_tokens', true );
-        if ( ! is_array( $sessions ) || ! isset( $sessions[ $verifier ] ) ) {
-            return false;
+    private static function sessions_by_verifier( int $user_id ): array {
+        $manager = \WP_Session_Tokens::get_instance( $user_id );
+        $read    = \Closure::bind(
+            function (): array {
+                return array_filter( (array) $this->get_sessions(), fn( $s ) => is_array( $s ) && $this->is_still_valid( $s ) );
+            },
+            $manager,
+            \WP_Session_Tokens::class
+        );
+        return $read();
+    }
+
+    /**
+     * End the sessions with these verifiers, through the session manager.
+     * The user-meta store is rewritten once, however many there are (a site
+     * that once had two-year login cookies can hold hundreds per user).
+     *
+     * @param string[] $verifiers
+     * @return int How many of them existed and were ended.
+     */
+    private static function end_sessions( int $user_id, array $verifiers ): int {
+        if ( ! $verifiers ) {
+            return 0;
         }
-        unset( $sessions[ $verifier ] );
-        if ( empty( $sessions ) ) {
-            return (bool) delete_user_meta( $user_id, 'session_tokens' );
+        $manager = \WP_Session_Tokens::get_instance( $user_id );
+        if ( \WP_User_Meta_Session_Tokens::class === get_class( $manager ) ) { // not a subclass: it may keep sessions elsewhere
+            $drop = \Closure::bind(
+                function ( array $verifiers ): int {
+                    $sessions = (array) $this->get_sessions();
+                    $before   = count( $sessions );
+                    foreach ( $verifiers as $v ) {
+                        unset( $sessions[ $v ] );
+                    }
+                    if ( count( $sessions ) !== $before ) {
+                        $this->update_sessions( $sessions );
+                    }
+                    return $before - count( $sessions );
+                },
+                $manager,
+                \WP_User_Meta_Session_Tokens::class
+            );
+        } else {
+            $drop = \Closure::bind(
+                function ( array $verifiers ): int {
+                    $ended = 0;
+                    foreach ( $verifiers as $v ) {
+                        if ( null !== $this->get_session( $v ) ) {
+                            $this->update_session( $v, null );
+                            $ended++;
+                        }
+                    }
+                    return $ended;
+                },
+                $manager,
+                \WP_Session_Tokens::class
+            );
         }
-        return (bool) update_user_meta( $user_id, 'session_tokens', $sessions );
+        return $drop( array_values( $verifiers ) );
+    }
+
+    /**
+     * Keep only the fingerprint and activity entries of sessions that still
+     * exist (they were never removed with their sessions, so they grew with
+     * every login).
+     *
+     * @param array<string, mixed> $live verifier => session
+     */
+    private static function prune_session_maps( int $user_id, array $live ): void {
+        foreach ( [ self::META_FINGERPRINTS, self::META_LAST_ACTIVITY ] as $key ) {
+            $map  = get_user_meta( $user_id, $key, true );
+            $map  = is_array( $map ) ? $map : [];
+            $kept = array_intersect_key( $map, $live );
+            if ( count( $kept ) !== count( $map ) ) {
+                update_user_meta( $user_id, $key, $kept );
+            }
+        }
     }
 
     // ── Bootstrap ────────────────────────────────────────────────────────────
@@ -96,6 +158,9 @@ class SessionSecurity {
 
         // Session binding - verify on every authenticated request
         add_action( 'init', [ __CLASS__, 'verify_session' ], 5 );
+        // ...and sign the requests the site sends to itself with a user's
+        // cookies, which carry WordPress's User-Agent (see sign_self_request()).
+        add_filter( 'http_request_args', [ __CLASS__, 'sign_self_request' ], PHP_INT_MAX, 2 );
 
         // Concurrent session limit enforcement (runs on login). "Block new
         // login" has to know which session this login created.
@@ -256,6 +321,15 @@ class SessionSecurity {
             return;
         }
 
+        // The site's own request on this user's behalf (signed when it was
+        // sent, see sign_self_request()): not a different client. Checked
+        // before anything is stored, or a session with no fingerprint yet
+        // would be bound to WordPress's User-Agent and the user's next click
+        // would end it.
+        if ( self::is_signed_self_request( $token ) ) {
+            return;
+        }
+
         $verifier     = self::verifier( $token );
         $fingerprints = (array) get_user_meta( $user_id, self::META_FINGERPRINTS, true );
 
@@ -293,6 +367,102 @@ class SessionSecurity {
             }
             self::handle_hijack_detected( $user_id, $token );
         }
+    }
+
+    /** Header that marks a request the site sent to itself for a logged-in user. */
+    private const SELF_HEADER = 'X-Aswp-Self';
+
+    /** How long a signature is accepted, in seconds. */
+    private const SELF_TTL = 60;
+
+    /**
+     * Sign a request this site sends to itself with the current user's
+     * cookies.
+     *
+     * WooCommerce's Action Scheduler (`as_async_request_queue_runner`), every
+     * plugin built on WP_Async_Request / WP_Background_Process, and Site
+     * Health's loopback tests post to admin-ajax.php or wp-admin with the
+     * visitor's cookies and WordPress's own User-Agent ("WordPress/7.2;
+     * https://..."). Until 1.1.52 that User-Agent did not match the session's,
+     * so the visitor's real session was ended as hijacked, as often as once a
+     * minute on a busy shop. A User-Agent or an address cannot tell such a
+     * request from a forged one, so the request carries an HMAC of the session
+     * it is for, keyed with the site's auth salt; only this site can make one.
+     * It waives the User-Agent / address binding for that session only, for
+     * one minute, and grants nothing without the session's own cookie.
+     *
+     * @param mixed  $args Request arguments.
+     * @param string $url  Request URL.
+     * @return mixed
+     */
+    public static function sign_self_request( $args, $url = '' ) {
+        if ( ! is_array( $args ) || empty( $args['cookies'] ) || ! is_string( $url ) ) {
+            return $args;
+        }
+        if ( ! get_option( 'aswp_session_binding', true ) || ! self::is_own_url( $url ) || ! is_user_logged_in() ) {
+            return $args;
+        }
+        $headers = $args['headers'] ?? [];
+        if ( ! is_array( $headers ) ) {
+            return $args; // a raw header string: left as the caller wrote it
+        }
+        $token = wp_get_session_token();
+        if ( '' === (string) $token ) {
+            return $args;
+        }
+        $now                           = time();
+        $headers[ self::SELF_HEADER ] = $now . '.' . self::self_mac( $token, $now );
+        $args['headers']               = $headers;
+        return $args;
+    }
+
+    /**
+     * Does this request carry a valid signature for this session?
+     */
+    private static function is_signed_self_request( string $token ): bool {
+        $raw = isset( $_SERVER['HTTP_X_ASWP_SELF'] ) ? (string) wp_unslash( $_SERVER['HTTP_X_ASWP_SELF'] ) : ''; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- matched against a strict pattern below
+        if ( ! preg_match( '/^(\d{9,11})\.([0-9a-f]{64})$/', $raw, $m ) ) {
+            return false;
+        }
+        $when = (int) $m[1];
+        $now  = time();
+        if ( $when < $now - self::SELF_TTL || $when > $now + 60 ) {
+            return false;
+        }
+        return hash_equals( self::self_mac( $token, $when ), $m[2] );
+    }
+
+    private static function self_mac( string $token, int $when ): string {
+        return hash_hmac( 'sha256', 'aswp-self-request|' . self::verifier( $token ) . '|' . $when, wp_salt( 'auth' ) );
+    }
+
+    /**
+     * Is this URL on this site's own host and port (home or WordPress
+     * address, over http or https)?
+     */
+    private static function is_own_url( string $url ): bool {
+        $target = self::host_and_port( $url );
+        if ( null === $target ) {
+            return false;
+        }
+        foreach ( [ home_url(), site_url() ] as $own ) {
+            $mine = self::host_and_port( $own );
+            if ( null !== $mine && $mine[0] === $target[0]
+                && ( $mine[1] === $target[1] || ( in_array( $mine[1], [ 80, 443 ], true ) && in_array( $target[1], [ 80, 443 ], true ) ) ) ) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** @return array{0:string,1:int}|null */
+    private static function host_and_port( string $url ): ?array {
+        $parts = wp_parse_url( $url );
+        if ( ! is_array( $parts ) || empty( $parts['host'] ) ) {
+            return null;
+        }
+        $default = 'http' === strtolower( (string) ( $parts['scheme'] ?? '' ) ) ? 80 : 443;
+        return [ strtolower( (string) $parts['host'] ), (int) ( $parts['port'] ?? $default ) ];
     }
 
     /**
@@ -348,14 +518,15 @@ class SessionSecurity {
             $user ? $user->user_login : '',
             'session_hijack_detected',
             sprintf(
-                'Session fingerprint mismatch for user #%d (%s). IP: %s, UA: %s',
+                'Session fingerprint mismatch for user #%d (%s). IP: %s, UA: %s, Request: %s',
                 $user_id,
                 $user ? $user->user_login : 'unknown',
                 $ip,
                 // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- UA already sanitized via sanitize_text_field
                 isset( $_SERVER['HTTP_USER_AGENT'] )
                     ? substr( sanitize_text_field( wp_unslash( $_SERVER['HTTP_USER_AGENT'] ) ), 0, 200 )
-                    : 'empty'
+                    : 'empty',
+                self::request_summary()
             )
         );
 
@@ -380,6 +551,21 @@ class SessionSecurity {
         // Redirect to login with reason
         wp_safe_redirect( add_query_arg( 'reason', 'session_invalid', wp_login_url() ) );
         exit;
+    }
+
+    /**
+     * Method, path and AJAX action of this request, for the audit log: enough
+     * to see which request ended a session. The rest of the query string is
+     * left out (it can hold nonces, keys or personal data).
+     */
+    private static function request_summary(): string {
+        $method = isset( $_SERVER['REQUEST_METHOD'] ) ? strtoupper( sanitize_key( wp_unslash( $_SERVER['REQUEST_METHOD'] ) ) ) : 'GET';
+        $uri    = isset( $_SERVER['REQUEST_URI'] ) ? (string) wp_unslash( $_SERVER['REQUEST_URI'] ) : '/'; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- only the path is kept, sanitized below
+        $path   = (string) wp_parse_url( $uri, PHP_URL_PATH );
+        $path   = substr( sanitize_text_field( '' !== $path ? $path : '/' ), 0, 150 );
+        // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read for the log line only
+        $action = isset( $_REQUEST['action'] ) && is_string( $_REQUEST['action'] ) ? substr( sanitize_key( wp_unslash( $_REQUEST['action'] ) ), 0, 80 ) : '';
+        return $method . ' ' . $path . ( '' !== $action ? ' (action=' . $action . ')' : '' );
     }
 
     // ═════════════════════════════════════════════════════════════════════════
@@ -458,26 +644,28 @@ class SessionSecurity {
             exit;
         }
 
-        // Default: destroy_oldest
-        // Sort sessions by login time (ascending) and remove the oldest ones
-        uasort( $sessions, function ( $a, $b ) {
-            return ( $a['login'] ?? 0 ) <=> ( $b['login'] ?? 0 );
-        });
-
-        // $sessions is keyed by VERIFIER - remove the oldest (count - max) entries.
-        $verifiers_to_remove = array_slice( array_keys( $sessions ), 0, count( $sessions ) - $max );
-        $fingerprints        = (array) get_user_meta( $user->ID, self::META_FINGERPRINTS, true );
-        $activity_map        = (array) get_user_meta( $user->ID, self::META_LAST_ACTIVITY, true );
-
-        foreach ( $verifiers_to_remove as $verifier ) {
-            // Use direct session_tokens meta manipulation - $manager->destroy()
-            // would double-hash the already-hashed verifier and silently do nothing.
-            self::destroy_session_by_verifier( $user->ID, $verifier );
-            unset( $fingerprints[ $verifier ], $activity_map[ $verifier ] );
+        // Default: destroy_oldest. Oldest login first; the session this login
+        // has just created is never a candidate, whatever its login time says
+        // (nor, when a plugin fires wp_login without a new cookie, is the
+        // session in use).
+        $by_verifier = self::sessions_by_verifier( (int) $user->ID );
+        $keep_token  = (string) ( self::$minted_tokens[ (int) $user->ID ] ?? wp_get_session_token() );
+        $candidates  = $by_verifier;
+        if ( '' !== $keep_token ) {
+            unset( $candidates[ self::verifier( $keep_token ) ] );
         }
+        uasort( $candidates, static function ( $a, $b ) {
+            return (int) ( $a['login'] ?? 0 ) <=> (int) ( $b['login'] ?? 0 );
+        } );
 
-        update_user_meta( $user->ID, self::META_FINGERPRINTS, $fingerprints );
-        update_user_meta( $user->ID, self::META_LAST_ACTIVITY, $activity_map );
+        $excess = count( $by_verifier ) - $max;
+        if ( $excess <= 0 ) {
+            return;
+        }
+        $verifiers_to_remove = array_slice( array_keys( $candidates ), 0, $excess );
+        $ended               = self::end_sessions( (int) $user->ID, $verifiers_to_remove );
+
+        self::prune_session_maps( (int) $user->ID, self::sessions_by_verifier( (int) $user->ID ) );
 
         self::audit(
             $user->ID,
@@ -485,7 +673,7 @@ class SessionSecurity {
             'session_limit_enforced',
             sprintf(
                 'Destroyed %d oldest session(s) to stay within the limit of %d.',
-                count( $verifiers_to_remove ),
+                $ended,
                 $max
             )
         );
@@ -556,6 +744,11 @@ class SessionSecurity {
             }
         }
 
+        // The site's own background requests are not the user being active.
+        if ( self::is_signed_self_request( $token ) ) {
+            return;
+        }
+
         // Throttle activity updates - write at most once every 60 seconds
         if ( ! isset( $activity[ $verifier ] ) || ( $now - (int) $activity[ $verifier ] ) > 60 ) {
             $activity[ $verifier ] = $now;
@@ -570,12 +763,11 @@ class SessionSecurity {
      * @return array Array of session data with added fingerprint/activity info.
      */
     public static function get_active_sessions( int $user_id ): array {
-        $manager  = \WP_Session_Tokens::get_instance( $user_id );
-        $sessions = $manager->get_all();
+        $sessions = self::sessions_by_verifier( $user_id );
         $activity = (array) get_user_meta( $user_id, self::META_LAST_ACTIVITY, true );
 
-        // $sessions keys are already verifiers - match the same hash derived
-        // from the current raw token instead of comparing raw-to-verifier.
+        // Keyed by verifier - match the same hash derived from the current
+        // raw token instead of comparing raw-to-verifier.
         $current_raw_token = ( get_current_user_id() === $user_id ) ? wp_get_session_token() : '';
         $current_verifier  = $current_raw_token ? self::verifier( $current_raw_token ) : '';
 
@@ -870,14 +1062,9 @@ class SessionSecurity {
             }
 
             if ( $uid === $current_user_id && '' !== $current_verifier ) {
-                // Destroy every session on this user except the current one -
-                // $sessions is keyed by verifier, so compare verifier-to-verifier.
-                foreach ( array_keys( $sessions ) as $verifier ) {
-                    if ( $verifier !== $current_verifier ) {
-                        self::destroy_session_by_verifier( $uid, $verifier );
-                        $destroyed++;
-                    }
-                }
+                // Every session of this user except the current one.
+                $others     = array_diff( array_keys( self::sessions_by_verifier( $uid ) ), [ $current_verifier ] );
+                $destroyed += self::end_sessions( $uid, $others );
             } else {
                 $destroyed += count( $sessions );
                 $manager->destroy_all();

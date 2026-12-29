@@ -120,13 +120,20 @@ class LoginProtection {
         // AT, beside the count for the address. See on_login_success() for
         // why: the address count is cleared by any login, the tally only by
         // a login to that account (or a day without another failure).
-        $names = self::failure_list( $key );
+        //
+        // Every account has a tally of its own (see tally_get()). Until
+        // 1.1.51 they were one list per address, which took no new account
+        // once it held 200: someone with an account of their own put 200
+        // others on it, and from then on guessed at every further account
+        // for ever, as if there were no tally.
         $owner = self::failure_owner( $username );
         $tally = 0;
-        if ( 'x' !== $owner && ( isset( $names[ $owner ] ) || count( $names ) < 200 ) ) {
-            $tally           = (int) ( $names[ $owner ][0] ?? 0 ) + 1;
-            $names[ $owner ] = [ $tally, time(), (int) ( $names[ $owner ][2] ?? 0 ) ];
-            set_transient( 'aswp_failed_names_' . md5( $key ), $names, DAY_IN_SECONDS );
+        $entry = [ 0, 0, 0 ];
+        if ( 'x' !== $owner ) {
+            $entry = self::tally_get( $key, $owner );
+            $tally = $entry[0] + 1;
+            $entry = [ $tally, time(), $entry[2] ];
+            self::tally_set( $key, $owner, $entry );
         }
 
         // Attempt atomic increment first to avoid TOCTOU race conditions
@@ -190,8 +197,8 @@ class LoginProtection {
                 // check_lockout()), not everyone at the address: locking a
                 // school because one pupil forgot a password, which 1.1.42
                 // never did, is not what the tally is for.
-                $names[ $owner ][2] = time() + $lock;
-                set_transient( 'aswp_failed_names_' . md5( $key ), $names, DAY_IN_SECONDS );
+                $entry[2] = time() + $lock;
+                self::tally_set( $key, $owner, $entry );
             }
 
             // Alert once per tier per IP (a failure after a lockout has run
@@ -282,6 +289,11 @@ class LoginProtection {
             $wpdb->delete( $wpdb->prefix . 'aswp_login_attempts', [ 'ip' => $row ], [ '%s' ] );
             delete_transient( 'aswp_lockout_alerted_' . md5( $row ) );
 
+            foreach ( array_keys( $own ) as $owner ) {
+                delete_transient( self::tally_name( $row, $owner ) );
+            }
+
+            // A list written by 1.1.51 or earlier (see failure_list()).
             $names = self::failure_list( $row );
             $left  = array_diff_key( $names, $own );
             if ( count( $left ) !== count( $names ) || ! $left ) {
@@ -295,8 +307,67 @@ class LoginProtection {
     }
 
     /**
-     * The tallies on record for an address, by the account the failures were
-     * a guess at, without those whose last failure is more than a day old.
+     * The tally for one account at one address: [ failures, time of the last,
+     * locked until (0: not) ], or [ 0, 0, 0 ] when there is none.
+     *
+     * Each is a transient of its own, so there is no list that can fill up.
+     * A tally whose last failure is more than a day old, or from before
+     * "Clear all lockouts" or an "Unlock" of the address (nor from the very
+     * second either was pressed), does not count. Until it has been written
+     * again, a tally on a list written by 1.1.51 or earlier still counts, so
+     * the update lifts no lockout and resets no count.
+     *
+     * @return array{0:int,1:int,2:int}
+     */
+    private static function tally_get( string $key, string $owner ): array {
+        $entry = get_transient( self::tally_name( $key, $owner ) );
+        if ( ! self::tally_is_current( $entry, $key ) ) {
+            $entry = self::failure_list( $key )[ $owner ] ?? null;
+        }
+        if ( ! self::tally_is_current( $entry, $key ) ) {
+            return [ 0, 0, 0 ];
+        }
+        return [ (int) $entry[0], (int) $entry[1], (int) ( $entry[2] ?? 0 ) ];
+    }
+
+    /** @param array{0:int,1:int,2:int} $entry */
+    private static function tally_set( string $key, string $owner, array $entry ): void {
+        set_transient( self::tally_name( $key, $owner ), $entry, DAY_IN_SECONDS );
+    }
+
+    /** The transient that holds one account's tally at one address (or /64 network). */
+    private static function tally_name( string $key, string $owner ): string {
+        return 'aswp_failed_at_' . md5( $key . '|' . $owner );
+    }
+
+    /** A stored tally that is well formed and still counts (see tally_get()). */
+    private static function tally_is_current( $entry, string $key ): bool {
+        if ( ! is_array( $entry ) || (int) ( $entry[0] ?? 0 ) < 1 ) {
+            return false;
+        }
+        $last = (int) ( $entry[1] ?? 0 );
+        return $last >= time() - DAY_IN_SECONDS
+            && $last > (int) get_option( 'aswp_lockouts_cleared_at', 0 )
+            && $last > self::unlocked_at( $key );
+    }
+
+    /**
+     * When the administrator last unlocked this address or network (0:
+     * never, or more than a day ago). The tallies cannot be listed and
+     * deleted where an object cache holds them, so an unlock is a time
+     * before which they are ignored, as "Clear all lockouts" is.
+     */
+    private static function unlocked_at( string $key ): int {
+        $marks = get_option( 'aswp_lockouts_unlocked_at', [] );
+        return is_array( $marks ) ? (int) ( $marks[ md5( $key ) ] ?? 0 ) : 0;
+    }
+
+    /**
+     * The list of tallies 1.1.51 and earlier kept for an address, one per
+     * account the failures were a guess at, without those whose last failure
+     * is more than a day old. Read only, for tally_get(); a login still takes
+     * the account off it (on_login_success()), and it expires a day after it
+     * was last written.
      *
      * @return array<string,array{0:int,1:int,2:int}> [ owner => [ count, time of the last, locked until (0: not) ], ... ]
      */
@@ -445,12 +516,21 @@ class LoginProtection {
             return false;
         }
         $ok = true;
+        // The per-account tallies of these rows are ignored from now on (see
+        // unlocked_at()). Marks older than a day go: so do the tallies.
+        $marks = get_option( 'aswp_lockouts_unlocked_at', [] );
+        $marks = array_filter(
+            is_array( $marks ) ? $marks : [],
+            static fn( $at ) => (int) $at >= time() - DAY_IN_SECONDS
+        );
         foreach ( $rows as $row ) {
             delete_transient( 'aswp_lockout_alerted_' . md5( $row ) );
             // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- lockout state
             $ok = ( false !== $wpdb->delete( $wpdb->prefix . 'aswp_login_attempts', [ 'ip' => $row ], [ '%s' ] ) ) && $ok;
             delete_transient( 'aswp_failed_names_' . md5( $row ) );
+            $marks[ md5( $row ) ] = time();
         }
+        update_option( 'aswp_lockouts_unlocked_at', $marks, false );
         return $ok;
     }
 
@@ -463,8 +543,8 @@ class LoginProtection {
         global $wpdb;
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- lockout state
         $n = $wpdb->query( "DELETE FROM {$wpdb->prefix}aswp_login_attempts" );
-        // The per-account tallies (see failure_list()) are transients, one
-        // per address, which cannot be listed and deleted where an object
+        // The per-account tallies (see tally_get()) are transients, one
+        // per account and address, which cannot be listed and deleted where an object
         // cache holds them. Every tally older than this moment is ignored
         // instead. Without it the lockout was lifted and came straight back
         // at the next wrong password.
@@ -546,8 +626,7 @@ class LoginProtection {
         // in on_login_failed()).
         $owner = self::failure_owner( (string) $username );
         if ( 'x' !== $owner ) {
-            $names = self::failure_list( self::lockout_key( $ip ) );
-            $until = (int) ( $names[ $owner ][2] ?? 0 );
+            $until = self::tally_get( self::lockout_key( $ip ), $owner )[2];
             if ( $until > time() ) {
                 self::$lock_message = sprintf(
                     /* translators: %s: human-readable time remaining (e.g. "5 minutes") */

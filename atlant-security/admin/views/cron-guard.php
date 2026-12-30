@@ -7,6 +7,7 @@ use FortressWP\modules\CronGuard;
 $health     = CronGuard::get_cron_health();
 $summary    = CronGuard::get_cron_summary();
 $suspicious = CronGuard::get_suspicious_crons();
+$gone       = CronGuard::get_flagged_gone();
 $commands   = CronGuard::get_system_cron_command();
 ?>
 
@@ -167,8 +168,10 @@ $commands   = CronGuard::get_system_cron_command();
                             <?php if ( $is_suspicious ) : ?>
                                 <span class="aswp-badge aswp-badge--orange">&#x26A0; Suspicious</span>
                                 <div style="margin-top:6px;">
+                                    <?php if ( ! CronGuard::is_protected_hook( (string) $hook ) ) : ?>
                                     <button class="aswp-btn aswp-btn--sm aswp-btn--primary aswp-cron-approve-btn"
                                             data-hook="<?php echo CronGuard::hook_attr( (string) $hook ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- hook_attr() escapes fully; esc_attr() would not encode an "&amp;" that is part of the name ?>">Approve</button>
+                                    <?php endif; ?>
                                     <button class="aswp-btn aswp-btn--sm aswp-btn--danger aswp-cron-remove-btn"
                                             data-hook="<?php echo CronGuard::hook_attr( (string) $hook ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- hook_attr() escapes fully; esc_attr() would not encode an "&amp;" that is part of the name ?>">Remove</button>
                                 </div>
@@ -198,9 +201,14 @@ $commands   = CronGuard::get_system_cron_command();
             <?php if ( ! empty( $suspicious ) ) : ?>
                 <span class="aswp-badge aswp-badge--red"><?php echo count( $suspicious ); ?> found</span>
             <?php endif; ?>
+            <?php if ( ! empty( $gone ) ) : ?>
+                <span class="aswp-badge aswp-badge--orange"><?php echo count( $gone ); ?> seen earlier</span>
+            <?php endif; ?>
         </div>
         <div class="aswp-form-body">
-            <?php if ( empty( $suspicious ) ) : ?>
+            <?php if ( empty( $suspicious ) && ! empty( $gone ) ) : ?>
+                <p class="aswp-desc" style="margin-bottom:12px">Nothing suspicious is scheduled right now.</p>
+            <?php elseif ( empty( $suspicious ) ) : ?>
                 <div class="aswp-notice aswp-notice--success">
                     No suspicious cron jobs detected. All registered hooks are either WordPress core or previously approved.
                 </div>
@@ -221,11 +229,38 @@ $commands   = CronGuard::get_system_cron_command();
                                 <?php endif; ?>
                             </div>
                             <div style="display:flex; gap:6px;">
+                                <?php if ( ! CronGuard::is_protected_hook( (string) $entry['hook'] ) ) : ?>
                                 <button class="aswp-btn aswp-btn--sm aswp-btn--primary aswp-cron-approve-btn"
                                         data-hook="<?php echo CronGuard::hook_attr( (string) $entry['hook'] ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- hook_attr() escapes fully; esc_attr() would not encode an "&amp;" that is part of the name ?>">Approve</button>
+                                <?php endif; ?>
                                 <button class="aswp-btn aswp-btn--sm aswp-btn--danger aswp-cron-remove-btn"
                                         data-hook="<?php echo CronGuard::hook_attr( (string) $entry['hook'] ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- hook_attr() escapes fully; esc_attr() would not encode an "&amp;" that is part of the name ?>">Remove</button>
                             </div>
+                        </div>
+                    </div>
+                <?php endforeach; ?>
+            <?php endif; ?>
+
+            <?php if ( ! empty( $gone ) ) : ?>
+                <p style="margin:0 0 4px"><strong>Seen earlier, not scheduled now</strong></p>
+                <p class="aswp-desc" style="margin-bottom:12px">These tasks were flagged on an earlier page load and have run or been removed since. A task that keeps coming back is being scheduled by something that is still active on this site: a plugin, a theme, or a file in <code>wp-content/mu-plugins</code>. Approve the ones you recognise and they are not reported again. An entry disappears 30 days after the task was last seen.</p>
+                <?php foreach ( $gone as $entry ) : ?>
+                    <div class="aswp-notice aswp-notice--warn" style="margin-bottom:12px;">
+                        <div style="display:flex; justify-content:space-between; align-items:flex-start; flex-wrap:wrap; gap:8px;">
+                            <div>
+                                <strong><code><?php echo esc_html( $entry['hook'] ); ?></code></strong>
+                                <span class="aswp-badge aswp-badge--orange" style="margin-left:8px;"><?php echo esc_html( $entry['schedule'] ); ?></span>
+                                <ul style="margin:6px 0 0 16px; padding:0; font-size:.82rem; color:#744210;">
+                                    <?php foreach ( $entry['reasons'] as $reason ) : ?>
+                                        <li><?php echo esc_html( $reason ); ?></li>
+                                    <?php endforeach; ?>
+                                </ul>
+                                <p class="aswp-desc" style="margin-top:4px;">First seen: <?php echo esc_html( wp_date( 'M j, Y H:i', $entry['first'] ) ); ?>. Last seen: <?php echo esc_html( wp_date( 'M j, Y H:i', $entry['last'] ) ); ?>.</p>
+                            </div>
+                            <?php if ( ! CronGuard::is_protected_hook( $entry['hook'] ) ) : ?>
+                                <button class="aswp-btn aswp-btn--sm aswp-btn--primary aswp-cron-approve-btn"
+                                        data-hook="<?php echo CronGuard::hook_attr( $entry['hook'] ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- hook_attr() escapes fully; esc_attr() would not encode an "&amp;" that is part of the name ?>">Approve</button>
+                            <?php endif; ?>
                         </div>
                     </div>
                 <?php endforeach; ?>

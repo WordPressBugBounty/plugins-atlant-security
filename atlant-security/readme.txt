@@ -3,9 +3,9 @@ Contributors: xorred
 Donate link: https://atlantsecurity.com
 Tags: security, firewall, two-factor authentication, brute force, login security
 Requires at least: 6.0
-Tested up to: 7.1
+Tested up to: 7.2
 Requires PHP: 8.0
-Stable tag: 1.1.52
+Stable tag: 1.1.53
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -143,7 +143,7 @@ The plugin writes the blocking rule into `wp-content/uploads/.htaccess` and then
 
 = Cron Guard flagged a scheduled task =
 
-Cron Guard compares the scheduled tasks with the snapshot taken when it started and flags new or very frequent ones. If you recognise the task (a plugin you just installed, for example), click **Approve**; if you do not, remove it and have the site checked with a malware scanner. Tasks scheduled by WordPress core and by Atlant Security itself are never flagged.
+Cron Guard compares the scheduled tasks with the snapshot taken when it started and flags new or very frequent ones. A task that has already run stays listed for 30 days. If you recognise the task (a plugin you just installed, for example), click **Approve**; if you do not, remove it and have the site checked with a malware scanner. Tasks scheduled by WordPress core and by Atlant Security itself are never flagged.
 
 = Will this slow down my site? =
 
@@ -284,6 +284,12 @@ Off by default. When you choose Cloudflare Turnstile as the CAPTCHA provider, it
 
 == Changelog ==
 
+= 1.1.53 - Cron Guard: Tasks That Come and Go =
+Thanks to the user who reported this on the support forum.
+* Fixed: a scheduled task that runs and disappears within seconds (for example Extendify's extendify_fetch_partner_data) was emailed as an "Unexpected scheduled task" each time it was seen, while the Cron Guard page showed nothing and gave no way to approve it. Flagged tasks now stay listed there for 30 days after they were last seen, and can be approved after they have run.
+* Changed: a flagged task is reported once, not every time it is seen. It is reported again if it starts to recur or recurs faster, if it returns after you removed it, and once a week while it keeps appearing and nobody has reviewed it.
+* Fixed: when several new tasks were found together, the alert named one and only counted the others. It now names them all.
+
 = 1.1.52 - Login Lockouts and Session Security =
 Thanks to Alam for the report on login lockouts.
 * Fixed (security): the lockout of one account stopped working once failed logins at 200 different accounts had come from one address within a day. Someone with an account of their own on the site could use this to guess the passwords of other accounts without being locked out. Each account's failure count is now kept on its own, so there is no limit to reach. Counts and lockouts recorded before the update still apply.
@@ -315,8 +321,8 @@ Thanks to the user who reported this.
 
 = 1.1.46 - Fixes From a Forum Report =
 Thanks to the user who reported these.
-* Fixed (important): the site no longer goes down when the server makes one of the plugin's files unreadable. Hosting malware scanners such as Imunify360 disable a file they flag by setting its permissions to 000, and the malware scanner's own file, which holds the patterns it searches for, could be taken for malware. The site then showed a critical error until the permissions were changed back. Now the plugin keeps running without that part (a page that needs it says so), and a notice on every plugin page names the file and says how to replace it with a clean copy (a file the host disabled may really be infected, so setting it back to 644 is not the fix). If it is one of the few files the whole plugin needs, the plugin does not start and a notice says why. That file also no longer contains the names of web shells and crypto miners as plain text, so host scanners have less reason to flag it.
-* Fixed: "Hide Usernames in Author URLs" did nothing, and "Rebuild author URLs from display names" answered "error": the part of the plugin that does this was never started (since 1.1.31). It works now. If the setting was already on, author URLs that still show a username are rebuilt from display names once, the next time an administrator opens wp-admin, and the old URLs redirect to the new ones. On multisite an account that is not one site's alone (it belongs to other sites too, or is a super admin) is changed only when a network administrator clicks Rebuild, and keeps its old URL on every site. The Hardening page and the Vulnerability Audit now check the URLs themselves instead of the setting.
+* Fixed (important): the site no longer goes down when a hosting malware scanner such as Imunify360 disables one of the plugin's files (permissions 000). The plugin keeps running without that part, and a notice names the file and says how to replace it with a clean copy. If the whole plugin needs the file, it does not start and a notice says why.
+* Fixed: "Hide Usernames in Author URLs" did nothing, and its Rebuild button answered "error" (since 1.1.31). If the setting was on, author URLs that still show a username are rebuilt once, and the old URLs redirect to the new ones. On multisite, accounts that belong to several sites change only when a network administrator clicks Rebuild.
 * Fixed: Vulnerability Audit "No PHP Files in Uploads" failed on the empty index.php that "Directory Index Files Present" asked you to add. An index.php with no code in it now passes, as it already did in the malware scanner, and the index advice suggests index.html.
 * Fixed: switching a header on from the Vulnerability Audit (for example HSTS) seemed not to work, because the page showed the earlier audit after a reload. The audit now runs again after Enable. When a header's setting is on but the header still does not arrive, the row says why (for HSTS usually that WordPress does not see the site as HTTPS, for example behind a proxy) instead of offering Enable again. The same goes for the Server header and "HTTPS Forced for Admin Panel" rows.
 * Fixed: "How to fix" text was cut off on the Vulnerability Audit and Hardening pages.
@@ -331,7 +337,7 @@ Thanks to the user who reported this.
 * Fixed: "Resend code" no longer emails a code to users for whom it cannot work.
 
 = 1.1.44 - Instructions for Sites Behind Cloudflare =
-* New: when your own page load shows that the site is behind Cloudflare, Settings now says under "Site is behind Cloudflare" what the plugin saw and what to do. If the switch is off, it tells you to switch it on: Cloudflare sends each visitor's address with every request, and nothing has to be set up there. If Cloudflare is not sending that address, it names the Cloudflare setting to check (Rules > Settings > Managed Transforms > Remove visitor IP headers). If another proxy on your server stands between Cloudflare and WordPress, it links to Cloudflare's guide for nginx and Apache. Where everything already works, it says so.
+* New: when your own page load shows that the site is behind Cloudflare, Settings now says under "Site is behind Cloudflare" what the plugin saw and what to do.
 * New: the same notice now warns when your IP Whitelist holds a Cloudflare server instead of your own address, which stops covering you once the plugin sees your real address.
 * Unchanged: how a visitor's address is worked out. This release only adds instructions.
 
@@ -342,7 +348,6 @@ The remaining fixes from the code audit of 1.1.41. Two things work differently a
 * New: when your own request shows that the site is behind Cloudflare or another proxy the plugin has not been told about, its pages now say so and name the setting to change (one click for Cloudflare). Until then every visitor can look like one address, or like the server itself, as before. Detecting this without a setting is planned for a later release.
 * Fixed: the Outbound Monitor blocked requests to services on the local network with no way to allow one, and in Safe Mode too. A service you add to the allowlist with its port (for example search.internal:9200) is now allowed although its address is internal, and Safe Mode blocks nothing. Internal addresses written as IPv6, and redirects that lead to one, are now caught.
 * Fixed (security): the firewall inspected only part of a request, and several rules could be sidestepped. It now reads field names, JSON and raw bodies and nested values, within a time limit. Rules that matched ordinary sentences and common API clients were corrected. Passwords in a blocked request are no longer written to the log, and this update removes stored ones.
-* Fixed (security): ordinary code earlier in a file could make the malware scanner report real malware below it as clean. PHP's own parser now tells code from text. Two new signatures, 19 in all. A changed core file counts as a finding and raises the alert. A scan no longer stalls on one long line, carries on after a crash, lists files it could not check, reads must-use plugins first, and no longer reports its own results.
 * Fixed (security): two-factor login could be bypassed over XML-RPC. Email codes are no longer replaced while you type one, recovery codes are shown at enrolment, and switching two-factor off or renewing recovery codes needs a current code.
 * Fixed (security): login lockouts count a whole IPv6 /64, show their message, and no longer grow while someone keeps trying. Five wrong guesses at one account from one address now lock that account for that address, even when someone logs in to another account from it in between. The recovery link is shown and can be renewed.
 * Fixed: the password policy now covers Add New User, the REST API and WooCommerce's account forms. "Suggest Passphrase" meets it, and so do WordPress's own suggested passwords (16 characters or more of three kinds pass the "must contain" rules). With reCAPTCHA v3, a script that fails to load no longer blocks the login form. "Block new login" ended the wrong session.
@@ -441,6 +446,9 @@ A top-to-bottom review of every module; migrations run on their own after updati
 * Initial release and its follow-ups: WAF, brute-force protection, malware scanner, post-breach recovery, IP blocking, visitor and audit logs, hardening, rate limiter, real-time dashboard, setup wizard, inner sidebar navigation, GeoIP, custom login URL, password policy, honeypot, security headers, two-factor authentication, notifications, AI crawlers, REST API policies, session security, outbound monitor and cron guard. Prefix migration to aswp_ with automatic database migration.
 
 == Upgrade Notice ==
+
+= 1.1.53 =
+Cron Guard: a scheduled task that runs and disappears within seconds is reported once, not every time, stays listed on the page and can be approved there. Alerts name every task that was found.
 
 = 1.1.52 =
 Security fix for login lockouts. The site's own background requests no longer log users out. The session limit (3 per user by default, administrators exempt) now really ends the oldest sessions: raise it or set it to 0 on the Session Security page if people use more devices.

@@ -112,8 +112,32 @@ class Notifications {
         return self::catalog()[ $type ][2] ?? ucwords( str_replace( '_', ' ', $type ) );
     }
 
+    /** Did a channel take the alert of the last event? See last_event_sent(). */
+    private static bool $last_sent = false;
+
+    /**
+     * Whether the last event raised was handed to a channel, as opposed to
+     * dropped (threshold, mute, no channel), held back or failed. For a
+     * module that must not count such an event as reported.
+     */
+    public static function last_event_sent(): bool {
+        return self::$last_sent;
+    }
+
+    /** Whether an alert of this severity has a channel to go to right now. */
+    public static function would_send( string $severity ): bool {
+        $threshold = (string) get_option( 'aswp_notify_severity', 'medium' );
+        if ( self::muted() || ( self::LEVELS[ $severity ] ?? 1 ) < ( self::LEVELS[ $threshold ] ?? 1 ) ) {
+            return false;
+        }
+        return ( get_option( 'aswp_notify_email_enabled', false ) && get_option( 'aswp_notify_email', get_option( 'admin_email' ) ) )
+            || ( get_option( 'aswp_notify_webhook_enabled', false ) && get_option( 'aswp_webhook_url', '' ) )
+            || ( get_option( 'aswp_notify_slack_enabled', false ) && get_option( 'aswp_slack_webhook_url', '' ) );
+    }
+
     // ── Main entry point ───────────────────────────────────────────────────────
     public static function handle_event( $type = '', $message = '', $severity = 'medium' ): void {
+        self::$last_sent = false;
         $type     = sanitize_key( is_scalar( $type ) ? (string) $type : '' );
         $message  = is_scalar( $message ) ? (string) $message : '';
         $severity = is_string( $severity ) && isset( self::LEVELS[ $severity ] ) ? $severity : 'medium';
@@ -157,7 +181,11 @@ class Notifications {
             );
         }
 
-        self::send_alert( self::subject_for( $type ), $message, $severity, $type );
+        foreach ( self::send_alert( self::subject_for( $type ), $message, $severity, $type ) as $outcome ) {
+            if ( str_starts_with( $outcome, 'sent' ) || str_starts_with( $outcome, 'queued' ) ) {
+                self::$last_sent = true;
+            }
+        }
     }
 
     /**

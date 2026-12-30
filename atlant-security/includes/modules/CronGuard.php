@@ -62,6 +62,24 @@ class CronGuard {
     /** Minimum recurrence interval (seconds) before a hook is flagged. */
     private const MIN_INTERVAL = 300; // 5 minutes
 
+    /**
+     * Tasks that were flagged and not reviewed yet, by name. A single event
+     * can be scheduled, run and be gone within one page load (Extendify's
+     * extendify_fetch_partner_data): until 1.1.52 it was emailed every time
+     * it was seen, while the page, which lists what is scheduled right now,
+     * showed nothing and could not approve it.
+     */
+    private const FLAGGED_OPTION = 'aswp_cron_flagged';
+    private const FLAGGED_MAX    = 200;
+    private const FLAGGED_KEEP   = 30 * DAY_IN_SECONDS; // after it was last seen
+    private const REMIND_AFTER   = 7 * DAY_IN_SECONDS;  // while it is still seen and not reviewed
+    private const RETRY_AFTER    = HOUR_IN_SECONDS;     // when no channel took the alert; doubled after each failure
+    private const RETRY_DOUBLE   = 6;                   // times at most: 64 hours
+    /** Longer than Notifications' roll-up window, which would swallow the names. */
+    private const ALERT_GAP      = 16 * MINUTE_IN_SECONDS;
+    private const ALERT_NAMES    = 200; // in one alert, the rest go in the next
+    private const ALERT_DETAILS  = 20;  // of these with schedule and reasons
+
     public static function init(): void {
         // AJAX handlers. Registered even while Cron Guard is off: the page
         // still lists the scheduled tasks, and its Save is the only place the
@@ -136,6 +154,8 @@ class CronGuard {
         if ( ! empty( $suspicious ) ) {
             self::log_suspicious_crons( $suspicious );
         }
+
+        self::update_flagged( $suspicious );
     }
 
     /**
@@ -345,21 +365,215 @@ class CronGuard {
         // The name exactly as it is scheduled. Until 1.1.43 it went through
         // sanitize_text_field() first, which rewrites names that hold "%41",
         // a tag or two spaces: the cleaned-up name was approved, the real one
-        // stayed flagged. Only a name that is scheduled right now is stored:
-        // what goes into the list comes from the cron array, not from the
-        // request.
-        if ( $hook === '' || ! self::is_scheduled( $hook ) ) {
+        // stayed flagged. Only a name that is scheduled right now, or that
+        // Cron Guard itself flagged, is stored: what goes into the list comes
+        // from the cron array, not from the request.
+        if ( ! self::can_approve( $hook ) ) {
             return false;
         }
         $hook = self::hook_key( $hook );
 
         $snapshot = self::get_hooks_snapshot();
-        if ( in_array( $hook, $snapshot, true ) ) {
-            return true; // Already approved
+        if ( ! in_array( $hook, $snapshot, true ) ) {
+            $snapshot[] = $hook;
+            if ( ! update_option( 'aswp_known_cron_hooks', $snapshot, false ) ) {
+                return false;
+            }
+        }
+        self::forget_flagged( $hook );
+        return true;
+    }
+
+    /**
+     * True for a name that is scheduled now or is on the list of flagged
+     * tasks. A task under a name of WordPress or of this plugin is flagged
+     * only for recurring too fast, which no approval switches off.
+     */
+    private static function can_approve( string $hook ): bool {
+        return $hook !== '' && ! self::is_protected_hook( $hook ) && ( self::is_scheduled( $hook ) || isset( self::flagged()[ $hook ] ) );
+    }
+
+    // ── Flagged tasks waiting for a review ────────────────────────────────────
+
+    /**
+     * The stored list, without damaged entries and without anything approved
+     * since.
+     *
+     * @return array<int|string, array{first: int, last: int, alerted: int, sent: bool, failed: int, schedule: string, reasons: string[], kinds: string[]}>
+     */
+    private static function flagged(): array {
+        $stored = get_option( self::FLAGGED_OPTION, [] );
+        if ( ! is_array( $stored ) || ! $stored ) {
+            return [];
+        }
+        $approved = self::get_hooks_snapshot();
+        $oldest   = time() - self::FLAGGED_KEEP;
+        $list     = [];
+        foreach ( $stored as $hook => $row ) {
+            if ( ! is_array( $row ) || ! is_int( $row['last'] ?? null ) || ! is_array( $row['reasons'] ?? null ) || ! is_array( $row['kinds'] ?? null ) ) {
+                continue;
+            }
+            // Core's and this plugin's names are in the baseline too, and are
+            // flagged all the same when they recur too fast.
+            if ( $row['last'] < $oldest || ( in_array( $hook, $approved, true ) && ! self::is_protected_hook( (string) $hook ) ) ) {
+                continue;
+            }
+            $list[ $hook ] = [
+                'first'    => (int) ( $row['first'] ?? $row['last'] ),
+                'last'     => $row['last'],
+                'alerted'  => (int) ( $row['alerted'] ?? 0 ),
+                'sent'     => ! empty( $row['sent'] ),
+                'failed'   => max( 0, (int) ( $row['failed'] ?? 0 ) ),
+                'schedule' => (string) ( $row['schedule'] ?? 'single' ),
+                'reasons'  => array_map( 'strval', array_filter( $row['reasons'], 'is_scalar' ) ),
+                'kinds'    => array_map( 'strval', array_filter( $row['kinds'], 'is_scalar' ) ),
+            ];
+        }
+        return $list;
+    }
+
+    /**
+     * Flagged tasks that are not scheduled at this moment, for the page.
+     * What is scheduled is in get_suspicious_crons().
+     *
+     * @return array<int, array{hook: string, reasons: string[], schedule: string, first: int, last: int}>
+     */
+    public static function get_flagged_gone(): array {
+        // Not "is it scheduled": the real wp_version_check is, after the fast
+        // one that borrowed its name has gone.
+        $shown = array_flip( array_column( self::get_suspicious_crons(), 'hook' ) );
+        $gone  = [];
+        foreach ( self::flagged() as $hook => $row ) {
+            $hook = (string) $hook;
+            if ( isset( $shown[ $hook ] ) ) {
+                continue;
+            }
+            $gone[] = [
+                'hook'     => $hook,
+                'reasons'  => $row['reasons'],
+                'schedule' => $row['schedule'],
+                'first'    => $row['first'],
+                'last'     => $row['last'],
+            ];
+        }
+        return $gone;
+    }
+
+    /** Reviewed: approved, or removed (then its return is news again). */
+    private static function forget_flagged( $hook ): void {
+        $list = get_option( self::FLAGGED_OPTION, [] );
+        if ( is_array( $list ) && isset( $list[ $hook ] ) ) {
+            unset( $list[ $hook ] );
+            update_option( self::FLAGGED_OPTION, $list, false );
+        }
+    }
+
+    /**
+     * Take in what this check found, and raise one alert for everything that
+     * has not been reported yet. A task is reported once; again when it comes
+     * back in another form (a single event that now recurs, or recurs fast),
+     * and once a week while it is still seen and nobody has reviewed it. An
+     * alert that no channel took (all were off, the mailer failed) does not
+     * count as a report: it is raised again once one can take it.
+     */
+    private static function update_flagged( array $suspicious ): void {
+        $before = get_option( self::FLAGGED_OPTION, [] );
+        $list   = self::flagged();
+        $now    = time();
+
+        foreach ( $suspicious as $entry ) {
+            $hook = $entry['hook'];
+            $fast = $entry['interval'] > 0 && $entry['interval'] < self::MIN_INTERVAL;
+            $kind = $fast ? 'fast' : ( $entry['interval'] > 0 ? 'recurring' : 'single' );
+            $row  = $list[ $hook ] ?? [ 'first' => $now, 'alerted' => 0, 'sent' => false, 'failed' => 0, 'kinds' => [] ];
+            if ( ! in_array( $kind, $row['kinds'], true ) ) {
+                $row['kinds'][] = $kind;
+                $row['alerted'] = 0;
+            }
+            $list[ $hook ] = [
+                'last'     => $now,
+                'schedule' => (string) $entry['schedule'],
+                'reasons'  => array_values( $entry['reasons'] ),
+            ] + $row;
         }
 
-        $snapshot[] = $hook;
-        return update_option( 'aswp_known_cron_hooks', $snapshot, false );
+        $can_send = is_callable( [ Notifications::class, 'would_send' ] ) && Notifications::would_send( 'medium' );
+        $due      = array_filter( $list, static fn( $row ) => 0 === $row['alerted']
+            || $row['last'] - $row['alerted'] >= self::REMIND_AFTER
+            || ( $can_send && ! $row['sent'] && $now - $row['alerted'] >= self::RETRY_AFTER * 2 ** min( max( 0, $row['failed'] - 1 ), self::RETRY_DOUBLE ) ) );
+        $due      = array_slice( $due, 0, self::ALERT_NAMES, true );
+        // Found within a quarter of an hour of the last alert: these wait for
+        // the next check, so that the email can name them.
+        if ( $due && ! get_transient( 'aswp_cron_alert_gap' ) ) {
+            set_transient( 'aswp_cron_alert_gap', 1, self::ALERT_GAP );
+            foreach ( array_keys( $due ) as $hook ) {
+                $list[ $hook ]['alerted'] = $now;
+                $list[ $hook ]['sent']    = false;
+                // With every channel off nothing was tried, so nothing failed.
+                $list[ $hook ]['failed'] += $can_send ? 1 : 0;
+            }
+        } else {
+            $due = [];
+        }
+        $list = self::trim_flagged( $list, $now );
+
+        // Stored before the alert goes out: a mailer that dies must not make
+        // the same alert repeat on every check.
+        if ( $list !== $before ) {
+            update_option( self::FLAGGED_OPTION, $list, false );
+        }
+        if ( $due && self::alert( $due ) ) {
+            foreach ( array_keys( $due ) as $hook ) {
+                if ( isset( $list[ $hook ] ) ) {
+                    $list[ $hook ]['sent']   = true;
+                    $list[ $hook ]['failed'] = 0;
+                }
+            }
+            update_option( self::FLAGGED_OPTION, $list, false );
+        }
+    }
+
+    /**
+     * Keep the list of tasks that are gone short: reported ones make room
+     * first, oldest first. Never dropped are a task that was not reported yet
+     * (200 junk tasks would hide the one that matters) and one that is
+     * scheduled now (it would come back as new on the next check).
+     */
+    private static function trim_flagged( array $list, int $now ): array {
+        $gone   = array_filter( $list, static fn( $row ) => 0 !== $row['alerted'] && $row['last'] !== $now );
+        $excess = count( $gone ) - self::FLAGGED_MAX;
+        if ( $excess <= 0 ) {
+            return $list;
+        }
+        uasort( $gone, static fn( $a, $b ) => [ ! $a['sent'], $a['last'] ] <=> [ ! $b['sent'], $b['last'] ] );
+        return array_diff_key( $list, array_slice( $gone, 0, $excess, true ) );
+    }
+
+    /**
+     * @param array<int|string, array{schedule: string, reasons: string[]}> $due
+     * @return bool Whether a channel took the alert.
+     */
+    private static function alert( array $due ): bool {
+        $count = count( $due );
+        $lines = [];
+        foreach ( array_slice( $due, 0, self::ALERT_DETAILS, true ) as $hook => $row ) {
+            $lines[] = sprintf( "%s (runs: %s)\nWhy it was flagged: %s", self::printable( (string) $hook ), $row['schedule'], implode( '; ', $row['reasons'] ) );
+        }
+        if ( $count > self::ALERT_DETAILS ) {
+            $names   = array_map( static fn( $hook ) => self::printable( (string) $hook ), array_keys( array_slice( $due, self::ALERT_DETAILS, null, true ) ) );
+            $lines[] = 'Also found (details on the Cron Guard page): ' . implode( ', ', $names );
+        }
+
+        do_action( 'aswp_security_event', 'suspicious_cron', sprintf(
+            "Cron Guard found %s you may not have created:\n\n%s\n\nMalware uses scheduled tasks to reinstall itself after a clean-up. Review under Atlant Security > Cron Guard: a task that has already run stays listed there for 30 days.%s",
+            1 === $count ? 'a scheduled task' : $count . ' scheduled tasks',
+            implode( "\n\n", $lines ),
+            array_filter( array_keys( $due ), static fn( $hook ) => ! self::is_protected_hook( (string) $hook ) )
+                ? ' If you recognise it, click Approve and it is not reported again.'
+                : ''
+        ), 'medium' );
+
+        return is_callable( [ Notifications::class, 'last_event_sent' ] ) && Notifications::last_event_sent();
     }
 
     /**
@@ -442,6 +656,7 @@ class CronGuard {
             $snapshot = self::get_hooks_snapshot();
             $snapshot = array_values( array_diff( $snapshot, [ $hook ] ) );
             update_option( 'aswp_known_cron_hooks', $snapshot, false );
+            self::forget_flagged( $hook );
         }
 
         return $count;
@@ -467,6 +682,9 @@ class CronGuard {
                     $removed++;
                 }
             }
+        }
+        if ( $removed > 0 ) {
+            self::forget_flagged( $hook );
         }
         return $removed;
     }
@@ -895,11 +1113,17 @@ class CronGuard {
             wp_send_json_error( [ 'message' => 'Hook name is required.' ] );
         }
 
-        if ( ! self::is_scheduled( $hook ) ) {
+        if ( self::is_protected_hook( $hook ) ) {
+            wp_send_json_error( [ 'message' => 'This task uses the name of a WordPress or Atlant Security task but runs far more often than that task does, so it cannot be approved. "Remove" takes out only the events that run too often.' ] );
+        }
+
+        if ( ! self::can_approve( $hook ) ) {
             wp_send_json_error( [ 'message' => 'No scheduled task with exactly this name was found, so nothing was approved. Reload the page to see the current list.' ] );
         }
 
-        $result = self::approve_cron_hook( $hook );
+        if ( ! self::approve_cron_hook( $hook ) ) {
+            wp_send_json_error( [ 'message' => 'The approval could not be saved. Reload the page and try again.' ] );
+        }
 
         // Audit log
         $shown = self::printable( $hook );
@@ -1027,14 +1251,15 @@ class CronGuard {
     // ── 7. Notifications - Security Event Logging ─────────────────────────────
 
     /**
-     * Logs suspicious cron hooks to the events table.
+     * Logs suspicious cron hooks to the events table (the alert is raised by
+     * update_flagged()).
      *
      * @param array $suspicious  List of suspicious cron entries from get_suspicious_crons().
      */
     private static function log_suspicious_crons( array $suspicious ): void {
         global $wpdb;
 
-        // Avoid duplicate alerts: check if we already logged these hooks recently
+        // One row per task per hour
         $logged_key = 'aswp_cron_alert_logged';
         $logged     = get_transient( $logged_key ) ?: [];
 
@@ -1071,17 +1296,10 @@ class CronGuard {
                 [ '%s', '%s', '%s', '%d', '%s', '%s', '%s', '%s', '%s' ]
             );
 
-            do_action( 'aswp_security_event', 'suspicious_cron', sprintf(
-                "Cron Guard found a scheduled task you may not have created: %s (runs: %s).\nWhy it was flagged: %s\n\nMalware uses scheduled tasks to reinstall itself after a clean-up. Review it under Atlant Security > Cron Guard.",
-                $hook,
-                $schedule,
-                $reasons_str
-            ), 'medium' );
-
             $logged[] = $hook;
         }
 
-        // Cache the logged hooks for 1 hour to prevent duplicate alerts
+        // Cache the logged hooks for 1 hour to prevent duplicate rows
         set_transient( $logged_key, $logged, HOUR_IN_SECONDS );
     }
 
